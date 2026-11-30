@@ -2,6 +2,8 @@
 import json
 import os
 import socket
+import time
+import uuid
 
 
 def request(command,*,socket_path=None,timeout=None,**details):
@@ -15,6 +17,48 @@ def request(command,*,socket_path=None,timeout=None,**details):
         response=json.loads(line)
         if 'error' in response: raise ValueError(response['error'])
         return response
+
+def mcp_tool_response(message, tool_mapping, protocol, context=None):
+    """Worker-only navigator bridge to GTK MCP approval/execution.
+
+    Returns handle_mcp_tool_response()'s {ok, tool_message/error} outcome. Polling
+    never blocks GTK. Cancellation is forwarded to the host, with a five-minute
+    bound including user approval; blocking transport calls remain cooperative.
+    This bridge does not advertise tools or modify the live conversation loop.
+    """
+    from yes_man_request import RequestContext, RequestCancelled
+
+    context=context if context is not None else RequestContext()
+    request_id=uuid.uuid4().hex
+    submitted=False; finished=False
+    try:
+        context.raise_if_cancelled()
+        # Mark ownership before sending: a lost acknowledgment must not cause
+        # an automatic retry of a potentially modifying invocation.
+        submitted=True
+        request('mcp_response_start',request_id=request_id,message=message,
+                tool_mapping=tool_mapping,protocol=protocol,timeout=5)
+        deadline=time.monotonic()+300
+        while True:
+            context.raise_if_cancelled()
+            if time.monotonic()>=deadline: raise TimeoutError
+            response=request('mcp_response_poll',request_id=request_id,timeout=5)
+            context.raise_if_cancelled()
+            if response.get('done') is True:
+                outcome=response.get('outcome')
+                if not isinstance(outcome,dict) or type(outcome.get('ok')) is not bool: raise ValueError
+                finished=True
+                return outcome
+            time.sleep(.1)
+    except RequestCancelled:
+        raise
+    except Exception:
+        raise ValueError('MCP desktop bridge failed; execution outcome may be unknown. No retry was attempted.') from None
+    finally:
+        if submitted and not finished:
+            try: request('mcp_response_cancel',request_id=request_id,timeout=5)
+            except Exception: pass
+
 
 class Process:
     def __init__(self,session): self.session=session

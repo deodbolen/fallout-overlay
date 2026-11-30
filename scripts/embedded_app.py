@@ -55,6 +55,8 @@ class Host:
         self.waiter=None; self.closed=False; self.nav_pid=None
         self.shortcut_context={'section':0,'title':'HOME','context':''}
         self.shortcut_dialog=None
+        self.mcp_dialog=None
+        self.mcp_request=None
         self.transparent=navigator_settings.transparent()
         self.background_mode=navigator_settings.background_mode()
         self.window=Gtk.Window(title='ROBCO TERMLINK')
@@ -663,6 +665,42 @@ class Host:
                             self.shortcut_context={'section':int(request['section']),'title':str(request.get('title',''))[:160],'context':str(request.get('context',''))[:512]}
                             self.update_power_button()
                             reply({})
+                        elif command=='mcp_response_start':
+                            from yes_man_request import RequestContext
+                            from yes_man_mcp_approval import ToolApprovalDialog
+                            from yes_man import handle_mcp_tool_response
+                            request_id=request.get('request_id')
+                            if not isinstance(request_id,str) or len(request_id)!=32 or any(c not in '0123456789abcdef' for c in request_id):
+                                raise ValueError('Invalid MCP request identity.')
+                            if self.mcp_request is not None and self.mcp_request['outcome'] is None:
+                                raise ValueError('An MCP request is already pending.')
+                            if self.mcp_dialog is None: self.mcp_dialog=ToolApprovalDialog(self.window)
+                            state={'id':request_id,'context':RequestContext(),'outcome':None}
+                            self.mcp_request=state
+                            def completed(outcome):
+                                if state['outcome'] is not None: return
+                                # The navigator socket uses a 64 KiB response
+                                # limit. Fail explicitly instead of truncating
+                                # a result or retrying a completed tool call.
+                                try:
+                                    if len(json.dumps(outcome).encode('utf-8'))>60000: raise ValueError
+                                    state['outcome']=outcome
+                                except Exception:
+                                    state['outcome']={'ok':False,'error':'MCP result exceeds the navigator bridge limit or could not be returned.'}
+                            try:
+                                handle_mcp_tool_response(request['message'],request['tool_mapping'],request['protocol'],
+                                                         self.mcp_dialog,state['context'],completed)
+                            except Exception:
+                                state['context'].cancel()
+                                completed({'ok':False,'error':'MCP response bridge could not start.'})
+                            reply({})
+                        elif command in ('mcp_response_poll','mcp_response_cancel'):
+                            state=self.mcp_request
+                            if state is None or state['id']!=request.get('request_id'):
+                                raise ValueError('Unknown MCP request identity.')
+                            if command=='mcp_response_cancel':
+                                state['context'].cancel(); reply({})
+                            else: reply({'done':state['outcome'] is not None,'outcome':state['outcome']})
                         elif command=='browse_network': reply(self.discovery.browse(request.get('uri','network:///'),request.get('refresh',False)))
                         elif command=='mount_server': self.mount_server(request['uri'],reply)
                         elif command=='yes_man_portrait':
@@ -693,7 +731,9 @@ class Host:
                             reply({})
                             GLib.timeout_add(200,lambda: (self.shutdown(),False)[1])
                         else: raise ValueError('Unknown host command.')
-                    except Exception as error: reply({'error':str(error)})
+                    except Exception as error:
+                        command=request.get('command')
+                        reply({'error':'MCP host request failed.' if isinstance(command,str) and command.startswith('mcp_response_') else str(error)})
                     return False
                 GLib.idle_add(dispatch)
                 while not done.wait(.2):
@@ -726,6 +766,7 @@ class Host:
 
     def shutdown(self):
         if self.closed: return
+        if self.mcp_request is not None: self.mcp_request['context'].cancel()
         for sid in list(self.records): self.close_session(sid)
         self.closed=True
         self.sounds.close()
