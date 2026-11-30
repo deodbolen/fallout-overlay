@@ -37,6 +37,7 @@ from network_discovery import Discovery
 NAV_FONT='DejaVu Sans Mono 16'
 SHELL_FONT='DejaVu Sans Mono 14'
 EDITOR_FONT='DejaVu Sans Mono 11'
+CHAT_FONT_SIZE=10
 
 
 def runtime():
@@ -585,7 +586,7 @@ class Host:
             self.window.queue_draw()
             self.background.queue_draw()
             for child in self.stack.get_children(): child.queue_draw()
-        size=navigator_settings.font_size()
+        size=CHAT_FONT_SIZE if self.yes_man_visible else navigator_settings.font_size()
         capacity=navigator_settings.scrollback_lines()
         for child in self.stack.get_children():
             if child.get_scrollback_lines()!=capacity:child.set_scrollback_lines(capacity)
@@ -706,6 +707,9 @@ class Host:
                         elif command=='mount_server': self.mount_server(request['uri'],reply)
                         elif command=='yes_man_portrait':
                             self.yes_man_visible=bool(request.get('visible',False))
+                            size=CHAT_FONT_SIZE if self.yes_man_visible else navigator_settings.font_size()
+                            self.navigator.set_font(Pango.FontDescription('DejaVu Sans Mono '+str(size)))
+                            self.nav_font_size=size
                             self.navigator.queue_draw(); reply({})
                         elif command=='clock':
                             self.clock_value=str(request.get('value',''))[:5]
