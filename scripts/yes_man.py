@@ -197,6 +197,7 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
     import re
     from yes_man_mcp_authorization import _arguments_snapshot
 
+    phase='input-envelope'
     try:
         if protocol not in ('OpenAI compatible','Ollama'): raise ValueError
         if not isinstance(conversation,list) or len(conversation)>4096: raise ValueError
@@ -261,13 +262,17 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
                 if key in pending: raise ValueError
                 pending[key]=name
 
+        phase='conversation-history'
         for row in history: accept(row)
         if pending: raise ValueError
+        phase='assistant-tool-call'
         if not isinstance(assistant,dict) or assistant.get('role')!='assistant': raise ValueError
         accept(assistant,current=True)
+        phase='tool-result-envelope'
         if not isinstance(tool,dict) or tool.get('role')!='tool': raise ValueError
         name=assistant['tool_calls'][0]['function']['name']
         if not isinstance(tool.get('content'),str) or len(tool['content'].encode('utf-8'))>1024*1024: raise ValueError
+        phase='tool-result-json'
         payload=json.loads(tool['content'],object_pairs_hook=pairs)
         if not isinstance(payload,dict) or payload.get('untrusted') is not True: raise ValueError
         status=payload.get('status')
@@ -279,14 +284,18 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
             outcome.update(status='success',invocation_id='continuation-validation',result=payload['result'])
         else:
             if set(payload)!={'status','untrusted','error'} or status=='success': raise ValueError
+        phase='canonical-result-reconstruction'
         canonical=format_mcp_tool_result(outcome,protocol)
         if json.dumps(json.loads(canonical['content']),sort_keys=True,allow_nan=False)!=json.dumps(payload,sort_keys=True,allow_nan=False):
             raise ValueError
+        phase='tool-call-correlation'
         accept(tool)
         if pending: raise ValueError
         return history+[assistant,tool]
     except Exception:
-        raise ValueError('Invalid or inconsistent MCP conversation continuation.') from None
+        # Only fixed, source-controlled labels are exposed, never input values
+        # or exception text from JSON, protocol messages, or MCP results.
+        raise ValueError('Invalid or inconsistent MCP conversation continuation ('+phase+').') from None
 
 
 def handle_mcp_tool_response(message, tool_mapping, protocol, dialog, context, on_complete):
@@ -752,16 +761,23 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
             probe={'status':'denied','call_index':recognized[0]['call_index'],
                    'model_tool_name':recognized[0]['model_tool_name']}
             if 'tool_call_id' in recognized[0]: probe['tool_call_id']=recognized[0]['tool_call_id']
-            prepare_mcp_conversation_continuation(conversation,assistant,
-                                                 format_mcp_tool_result(probe,config['protocol']),config['protocol'])
+            try:
+                prepare_mcp_conversation_continuation(conversation,assistant,
+                                                     format_mcp_tool_result(probe,config['protocol']),config['protocol'])
+            except ValueError as error:
+                # Both helpers expose fixed sanitized errors only.
+                raise ValueError('Pre-execution MCP validation rejected. Tool was not executed. '+str(error)) from None
             if context is not None: context.raise_if_cancelled()
             mcp_used=True
             outcome=mcp_response_handler(message,mapping,config['protocol'],context=context)
             if context is not None: context.raise_if_cancelled()
             if not isinstance(outcome,dict) or outcome.get('ok') is not True:
                 raise ValueError('MCP response could not be returned; execution outcome may be unknown. No retry was attempted.')
-            conversation=prepare_mcp_conversation_continuation(
-                conversation,assistant,outcome.get('tool_message'),config['protocol'])
+            try:
+                conversation=prepare_mcp_conversation_continuation(
+                    conversation,assistant,outcome.get('tool_message'),config['protocol'])
+            except ValueError as error:
+                raise ValueError('Post-execution MCP validation rejected. Tool may already have executed; no retry was attempted. '+str(error)) from None
             continue
         if not enabled or not isinstance(calls,list) or not calls or len(calls)>3 or calls_used+len(calls)>3:
             raise ValueError('Yes Man reached the web-search tool limit. Try a more specific question.')
