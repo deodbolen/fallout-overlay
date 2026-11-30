@@ -664,28 +664,16 @@ def chat(nav):
                 if messages and messages[-1]['role']=='user': messages.pop()
                 messages.append(pending)
                 snapshot=list(messages)
-                discovery_snapshot=deepcopy(getattr(nav,'yes_man_mcp_discovered',{}))
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
-                         context=request_context,discovery=discovery_snapshot):
+                         context=request_context):
                     try:
                         context.raise_if_cancelled()
-                        discovered=None
-                        if discovery:
-                            from mcp_servers import load, validate_server
-                            try:
-                                servers=[validate_server(row) for row in load()['servers']]
-                                ids=[server['id'] for server in servers]
-                                if len(ids)!=len(set(ids)): raise ValueError
-                                discovered={server['id']:deepcopy(discovery[server['id']]['tools'])
-                                            for server in servers if server['enabled'] and server['id'] in discovery
-                                            and _mcp_discovery_identity(server)==discovery[server['id']]['connection_identity']}
-                            except Exception:
-                                raise ValueError('Could not validate saved MCP discovery for this chat request.') from None
-                        context.raise_if_cancelled()
-                        response=yes_man.reply(config,messages,context=context,
-                                               discovered_by_server=discovered or None)
+                        # Ordinary chat supports built-in tools only until live
+                        # MCP handling is ready. Retain discovery on nav for the
+                        # future MCP path; explicit reply() MCP input stays gated.
+                        response=yes_man.reply(config,messages,context=context)
                         context.raise_if_cancelled()
                         result.append(response)
                     except RequestCancelled:
