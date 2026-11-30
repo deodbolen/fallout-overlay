@@ -665,6 +665,7 @@ class Host:
                             self.shortcut_context={'section':int(request['section']),'title':str(request.get('title',''))[:160],'context':str(request.get('context',''))[:512]}
                             self.update_power_button()
                             reply({})
+                        elif command=='mcp_capabilities': reply({'single_tool_response':True})
                         elif command=='mcp_response_start':
                             from yes_man_request import RequestContext
                             from yes_man_mcp_approval import ToolApprovalDialog
