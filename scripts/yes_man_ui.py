@@ -568,7 +568,68 @@ def fit_cli_portrait(width,height):
                          for x in range(columns)) for y in range(rows))
 
 
-def chat_panel(nav,messages,field,offset,status,native):
+def pick_chat_tool(nav):
+    """Choose an explicitly permitted discovered tool; never execute in the picker."""
+    from mcp_servers import load, validate_server
+    from yes_man_tools import ToolRegistry
+    from yes_man_mcp_runtime import prepare_conversation_mcp_tools
+    from yes_man_mcp_authorization import _arguments_snapshot
+    try:
+        servers=[validate_server(row) for row in load()['servers']]
+        ids=[server['id'] for server in servers]
+        if len(ids)!=len(set(ids)): raise ValueError
+        cache=getattr(nav,'yes_man_mcp_discovered',{})
+        discovered={server['id']:deepcopy(cache[server['id']]['tools'])
+                    for server in servers if server['enabled'] and server['id'] in cache
+                    and _mcp_discovery_identity(server)==cache[server['id']]['connection_identity']}
+        staged=prepare_conversation_mcp_tools(ToolRegistry(),discovered)
+        bindings=list(staged['tool_mapping'].values())
+        names={server['id']:server['name'] for server in servers}
+    except Exception:
+        nav.menu('SELECT TOOL',['Could not read available MCP tools.','Back'])
+        return None
+    labels=['No tool — normal chat']+[names[row['server_id']]+' // '+row['tool_name'] for row in bindings]
+    if not bindings:
+        nav.menu('SELECT TOOL',['No enabled tools available.','Discover tools in Settings > Tools > MCP Servers.',
+                                'Enable the server and choose a tool permission.','Back'])
+        return None
+    choice=nav.menu('SELECT TOOL',labels+['Cancel'],
+                    detail='Select a tool explicitly. Saved permissions and approval still apply.')
+    if choice is None or choice==len(labels): return None
+    if choice==0: return (None,None)
+    binding=bindings[choice-1]
+    definition=staged['definitions'][choice-1]['function']
+    schema=definition['parameters']
+    defaults={key:value['default'] for key,value in schema.get('properties',{}).items()
+              if isinstance(value,dict) and 'default' in value} if isinstance(schema.get('properties',{}),dict) else {}
+    while True:
+        choice=nav.menu('TOOL // '+binding['tool_name'],['Set arguments and select','View description / schema','Cancel'])
+        if choice is None or choice==2: return None
+        if choice==1:
+            lines=wrap_chat_line(definition['description'],max(1,nav.screen.getmaxyx()[1]-2))
+            for line in json.dumps(schema,ensure_ascii=False,indent=2).splitlines():
+                lines.extend(wrap_chat_line(line,max(1,nav.screen.getmaxyx()[1]-2)))
+            nav.menu('TOOL DETAILS',lines+['Back'])
+            continue
+        value=nav.text('TOOL ARGUMENTS (JSON object)',json.dumps(defaults,ensure_ascii=False))
+        if value is None: return None
+        try:
+            def argument_pairs(items):
+                parsed={}
+                for key,item in items:
+                    if key in parsed: raise ValueError
+                    parsed[key]=item
+                return parsed
+            arguments=json.loads(value,object_pairs_hook=argument_pairs)
+            arguments=json.loads(_arguments_snapshot(arguments))
+        except Exception:
+            nav.menu('TOOL ARGUMENTS',['Enter a valid JSON object, such as {} for no arguments.','Back'])
+            continue
+        return ({'server_id':binding['server_id'],'tool_name':binding['tool_name'],'arguments':arguments},
+                names[binding['server_id']]+' / '+binding['tool_name'])
+
+
+def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False):
     screen=nav.screen; height,width=screen.getmaxyx()
     left=int(width*.35) if width>=60 else 1
     right=width-2; top=4; bottom=height-4
@@ -591,7 +652,9 @@ def chat_panel(nav,messages,field,offset,status,native):
     for row in range(top+1,bottom):
         put(row,left,'│'); put(row,right,'│')
     put(bottom-3,left,'├'+'─'*max(1,right-left-1)+'┤')
-    put(bottom-2,left+2,'MESSAGE',curses.A_BOLD)
+    put(bottom-2,left+2,'[+ Tool]',curses.A_REVERSE if tool_focus else curses.A_BOLD)
+    nav.yes_man_tool_button=(bottom-2,left+2,left+10)
+    put(bottom-2,left+12,('TOOL: '+tool_label if tool_label else 'MESSAGE')[:max(0,right-left-13)],curses.A_BOLD)
     if not native and left>4:
         artwork=fit_cli_portrait(left-4,max(1,bottom-top-2))
         art_width=max((cells(line) for line in artwork),default=0)
@@ -626,7 +689,12 @@ def chat(nav):
         nav.message='Configure a connection under Settings > LLM Connections.'
         return
     messages=nav.yes_man_messages; offset=10**9
-    status='Enter: Send   ↑↓: Scroll   Esc: Back'
+    normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
+    status=normal_status
+    selected_tool=None; tool_label=None; tool_focus=False
+    previous_mouse=None
+    try: previous_mouse=curses.mousemask(curses.BUTTON1_CLICKED|curses.BUTTON1_RELEASED)[1]
+    except curses.error: pass
     field=TextField()
     task=None; result=[]; errors=[]; done=threading.Event()
     request_context=None
@@ -636,7 +704,7 @@ def chat(nav):
     try:
         while True:
             if _exit_requested.is_set(): return
-            offset,visible=chat_panel(nav,messages,field,offset,status,native)
+            offset,visible=chat_panel(nav,messages,field,offset,status,native,tool_label,tool_focus)
             if _exit_requested.is_set(): return
             if task and done.is_set():
                 task=None
@@ -647,15 +715,43 @@ def chat(nav):
                     if not field.value: field.replace(pending['content'])
                 else:
                     messages.append({'role':'assistant','content':result[0]})
-                    offset=10**9; status='Enter: Send   ↑↓: Scroll   Esc: Back'
+                    offset=10**9; status=normal_status
             try: key=read_key(nav.screen,100)
             except curses.error: continue
             if key in ('\x1b','\x1d'): return
+            open_tools=key=='\x14' or (tool_focus and key in ('\n','\r',curses.KEY_ENTER,' '))
+            if key==curses.KEY_MOUSE:
+                try:
+                    _,x,y,_,buttons=curses.getmouse()
+                    row,start,end=nav.yes_man_tool_button
+                    open_tools=y==row and start<=x<end and bool(buttons&(curses.BUTTON1_CLICKED|curses.BUTTON1_RELEASED))
+                except curses.error: pass
+                if not open_tools: continue
+            if key=='\t':
+                tool_focus=not tool_focus
+                continue
+            if open_tools:
+                if task is not None:
+                    status='Wait for the current request before selecting a tool.'
+                    continue
+                cursor(False)
+                nav.screen.timeout(-1)
+                try: picked=pick_chat_tool(nav)
+                finally:
+                    nav.screen.timeout(100); cursor(True)
+                if picked is not None: selected_tool,tool_label=picked
+                tool_focus=False
+                status=('Tool selected. Enter sends this exact invocation. Tab / Ctrl+T changes it.' if selected_tool else normal_status)
+                continue
             if key in (curses.KEY_UP,curses.KEY_PPAGE): offset=max(0,offset-(visible if key==curses.KEY_PPAGE else 1))
             elif key in (curses.KEY_DOWN,curses.KEY_NPAGE): offset+=visible if key==curses.KEY_NPAGE else 1
             elif key in ('\n','\r',curses.KEY_ENTER) and task is None:
                 value=field.value.strip()
+                if not value and selected_tool is not None: value='Run '+tool_label
                 if not value: continue
+                manual=deepcopy(selected_tool)
+                if manual is not None: value+='\n[Selected tool: '+tool_label+']'
+                selected_tool=None; tool_label=None; tool_focus=False
                 field.replace('')
                 pending={'role':'user','content':value}; result=[]; errors=[]; done=threading.Event()
                 request_context=RequestContext()
@@ -667,7 +763,7 @@ def chat(nav):
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
-                         context=request_context,discovery=discovery_snapshot):
+                         context=request_context,discovery=discovery_snapshot,manual=manual):
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
@@ -692,6 +788,9 @@ def chat(nav):
                                     capabilities={'discovered_by_server':discovered,
                                                   'mcp_response_handler':mcp_tool_response}
                         context.raise_if_cancelled()
+                        if manual is not None:
+                            if not capabilities: raise ValueError('Manual tools require the supported desktop MCP bridge. No tool was executed.')
+                            capabilities['manual_mcp_call']=manual
                         response=yes_man.reply(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)
@@ -704,6 +803,9 @@ def chat(nav):
                 status='Yes Man is thinking…  You can type your next message.'
             else: field.edit(key)
     finally:
+        if previous_mouse is not None:
+            try: curses.mousemask(previous_mouse)
+            except curses.error: pass
         if request_context is not None: request_context.cancel()
         cursor(False)
         try: portrait(False)

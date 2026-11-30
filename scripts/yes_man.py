@@ -700,7 +700,7 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
 
 
 def reply(config,messages,context:RequestContext=None,*,discovered_by_server=None,
-          mcp_response_handler=None):
+          mcp_response_handler=None,manual_mcp_call=None):
     """Generate a reply, checking optional cancellation between operations.
 
     discovered_by_server optionally supplies trusted, previously discovered MCP
@@ -709,11 +709,19 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
     desktop response handler. The caller runs this synchronous loop on a worker;
     the desktop handler delegates approval/execution to the asynchronous GTK
     coordinator. One MCP invocation per reply is supported, without retries.
+    manual_mcp_call optionally binds an operator-selected server_id, exact
+    tool_name, and arguments; eligibility is resolved fresh before invocation.
     """
     config=validate(config)
     enabled=config['search_enabled']
     sources=[]; page_cache={}
     discovered=deepcopy(discovered_by_server) if discovered_by_server is not None else None
+    manual=deepcopy(manual_mcp_call)
+    if manual is not None:
+        if not isinstance(manual,dict) or set(manual)!={'server_id','tool_name','arguments'}:
+            raise ValueError('Invalid explicitly selected MCP invocation.')
+        if discovered is None or not callable(mcp_response_handler):
+            raise ValueError('Selected MCP tools require the supported desktop bridge and fresh discovery.')
     registry=ToolRegistry()
     if enabled:
         from yes_man_search import TOOL
@@ -742,7 +750,20 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
             if mcp_snapshot['definitions'] and not callable(mcp_response_handler):
                 raise ValueError('Live MCP advertisement is unavailable until dedicated MCP response handling is integrated.')
         if context is not None: context.raise_if_cancelled()
-        message=_completion(config,conversation,tool_definitions=registry.definitions(),mcp_snapshot=mcp_snapshot)
+        if turn==0 and manual is not None:
+            # This call is chosen by the operator, not inferred by a model.
+            # Resolve it again against freshly prepared, currently eligible tools.
+            matches=[name for name,binding in mcp_snapshot['tool_mapping'].items()
+                     if binding['server_id']==manual['server_id'] and binding['tool_name']==manual['tool_name']]
+            if len(matches)!=1: raise ValueError('Selected MCP tool is no longer available or authorized.')
+            from yes_man_mcp_authorization import _arguments_snapshot
+            import uuid
+            arguments=json.loads(_arguments_snapshot(manual['arguments']))
+            call={'type':'function','function':{'name':matches[0],'arguments':arguments}}
+            if config['protocol']!='Ollama': call['id']='operator_'+uuid.uuid4().hex
+            message={'role':'assistant','content':'The operator explicitly selected this tool invocation.','tool_calls':[call]}
+        else:
+            message=_completion(config,conversation,tool_definitions=registry.definitions(),mcp_snapshot=mcp_snapshot)
         if context is not None: context.raise_if_cancelled()
         calls=message.get('tool_calls')
         if not calls:
