@@ -728,7 +728,7 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
         for row,line in enumerate(artwork,art_top): put(row,art_left,line)
     lines=[]
     for message in messages:
-        lines.append('YOU' if message['role']=='user' else 'YES MAN')
+        lines.append({'user':'YOU','assistant':'YES MAN','error':'ERROR','tool':'MCP TOOL','notice':'SYSTEM'}.get(message['role'],'SYSTEM'))
         for line in message['content'].splitlines():
             lines.extend(wrap_chat_line(line,capacity))
         lines.append('')
@@ -754,6 +754,13 @@ def chat(nav):
         nav.message='Configure a connection under Settings > LLM Connections.'
         return
     messages=nav.yes_man_messages; offset=10**9
+    # Display-only events must never become model conversation/routing data.
+    if getattr(nav,'yes_man_display_source',None) is not messages:
+        nav.yes_man_display_source=messages
+        nav.yes_man_display_messages=deepcopy(messages)
+    transcript=nav.yes_man_display_messages
+    discovery_progress=None
+    activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
     status=normal_status
     selected_tool=None; tool_label=None; tool_focus=False
@@ -770,21 +777,44 @@ def chat(nav):
         while True:
             if _exit_requested.is_set(): return
             auto=_collect_yes_man_discovery(nav)
+            if auto is not None and not auto['context'].is_cancelled():
+                progress=(id(auto),auto['total'],auto['completed'],auto['failed'],auto['done'].is_set())
+                if progress!=discovery_progress:
+                    discovery_progress=progress
+                    if auto['total'] or auto['failed']:
+                        notice=('MCP discovery finished: '+str(max(0,auto['completed']-auto['failed']))+' server(s) ready; '+str(auto['failed'])+' unavailable.'
+                                if auto['done'].is_set() else 'Discovering MCP tools: '+str(auto['completed'])+'/'+str(auto['total'])+' server(s) checked.')
+                        transcript.append({'role':'notice','content':notice}); offset=10**9
+            while True:
+                try: event=activity.get_nowait()
+                except queue.Empty: break
+                if request_context is not None and not request_context.is_cancelled():
+                    transcript.append(event); offset=10**9
             discovery_status=''
             if auto is not None and not auto['context'].is_cancelled():
                 if not auto['done'].is_set(): discovery_status='   MCP discovering: '+str(auto['completed'])+'/'+str(auto['total'])
                 elif auto['failed']: discovery_status='   MCP discovery: '+str(auto['failed'])+' server(s) unavailable.'
-            offset,visible=chat_panel(nav,messages,field,offset,status+discovery_status,native,tool_label,tool_focus)
+            offset,visible=chat_panel(nav,transcript,field,offset,status+discovery_status,native,tool_label,tool_focus)
             if _exit_requested.is_set(): return
             if task and done.is_set():
+                # Drain final worker events before its assistant answer/error,
+                # including events queued after the first drain this frame.
+                while True:
+                    try: event=activity.get_nowait()
+                    except queue.Empty: break
+                    if not request_context.is_cancelled():
+                        transcript.append(event); offset=10**9
                 task=None
                 if request_context.is_cancelled():
                     continue
                 if errors:
-                    status=str(errors[0])+'  Enter: Retry'
+                    transcript.append({'role':'error','content':str(errors[0])})
+                    offset=10**9
+                    status='Request failed. Full error is in chat. Enter: Retry'
                     if not field.value: field.replace(pending['content'])
                 else:
                     messages.append({'role':'assistant','content':result[0]})
+                    transcript.append({'role':'assistant','content':result[0]})
                     offset=10**9; status=normal_status
             try: key=read_key(nav.screen,100)
             except curses.error: continue
@@ -815,6 +845,9 @@ def chat(nav):
                     finally:
                         nav.screen.timeout(100); cursor(True)
                 if picked is not None: selected_tool,tool_label=picked
+                if picked is not None:
+                    transcript.append({'role':'notice','content':'Selected tool: '+tool_label if selected_tool else 'Tool selection cleared. Normal chat selected.'})
+                    offset=10**9
                 tool_focus=False
                 status=('Tool selected. Enter sends this exact invocation. Tab / Ctrl+T changes it.' if selected_tool else normal_status)
                 continue
@@ -829,16 +862,19 @@ def chat(nav):
                 selected_tool=None; tool_label=None; tool_focus=False
                 field.replace('')
                 pending={'role':'user','content':value}; result=[]; errors=[]; done=threading.Event()
+                activity=queue.SimpleQueue()
                 request_context=RequestContext()
                 # Replace a failed pending message only when explicitly retrying it.
                 if messages and messages[-1]['role']=='user': messages.pop()
                 messages.append(pending)
+                transcript.append(deepcopy(pending))
+                transcript.append({'role':'notice','content':'Yes Man is thinking…'})
                 snapshot=list(messages)
                 discovery_snapshot=deepcopy(getattr(nav,'yes_man_mcp_discovered',{}))
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
-                         context=request_context,discovery=discovery_snapshot,manual=manual):
+                         context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity):
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
@@ -860,8 +896,30 @@ def chat(nav):
                                 except Exception:
                                     raise ValueError('Could not validate MCP discovery for this request.') from None
                                 if discovered:
+                                    def report_tool(message,mapping,protocol,context=None):
+                                        name=message['tool_calls'][0]['function']['name']
+                                        label=mapping[name]['tool_name']
+                                        activity.put({'role':'tool','content':label+': requested. Waiting for approval or execution.'})
+                                        outcome=mcp_tool_response(message,mapping,protocol,context=context)
+                                        try:
+                                            if outcome.get('ok') is True:
+                                                payload=json.loads(outcome['tool_message']['content'])
+                                                details=[label+': '+payload['status']]
+                                                if 'error' in payload: details.append(payload['error'])
+                                                tool_result=payload.get('result',{})
+                                                for block in tool_result.get('content',[]):
+                                                    details.append(block['text'] if block.get('type')=='text' else '['+str(block.get('type','content'))+' content]')
+                                                if 'structuredContent' in tool_result:
+                                                    details.append(json.dumps(tool_result['structuredContent'],ensure_ascii=False,indent=2))
+                                                activity.put({'role':'tool','content':'\n'.join(details)})
+                                            else:
+                                                activity.put({'role':'error','content':'MCP result could not be returned. Execution outcome may be unknown; no retry was attempted.'})
+                                        except Exception:
+                                            # Display failures cannot change execution or trigger a retry.
+                                            activity.put({'role':'notice','content':'MCP response received; detailed activity could not be displayed.'})
+                                        return outcome
                                     capabilities={'discovered_by_server':discovered,
-                                                  'mcp_response_handler':mcp_tool_response}
+                                                  'mcp_response_handler':report_tool}
                         context.raise_if_cancelled()
                         if manual is not None:
                             if not capabilities: raise ValueError('Manual tools require the supported desktop MCP bridge. No tool was executed.')
