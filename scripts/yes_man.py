@@ -118,6 +118,73 @@ def endpoint(config):
     return base+('/chat/completions' if base.endswith('/v1') else '/v1/chat/completions')
 
 
+def request_mcp_model_continuation(config, conversation, context, on_complete):
+    """Request one model completion on a worker; return None without waiting.
+
+    on_complete(outcome) runs once on the GTK main loop with status success and
+    message (the model response dict), status cancelled, or status error and a
+    fixed error string. A running GLib main loop is required. Input config and
+    history are copied before scheduling; callers retain ownership of inputs.
+    No tools are advertised or executed, no requests are retried, and blocking
+    HTTP cannot be interrupted; cancellation discards a late response instead.
+    """
+    import threading
+    from gi.repository import GLib
+    from yes_man_request import RequestCancelled
+
+    if not callable(on_complete):
+        raise ValueError('Model continuation completion callback must be callable.')
+    request_context=context if context is not None else RequestContext()
+    lock=threading.Lock()
+    completed=False
+
+    def finish(status, message=None):
+        nonlocal completed
+        with lock:
+            if completed: return
+            completed=True
+        def deliver():
+            outcome={'status':status}
+            try:
+                if request_context.is_cancelled(): outcome={'status':'cancelled'}
+            except Exception:
+                outcome={'status':'error'}
+            if outcome['status']=='success': outcome['message']=message
+            elif outcome['status']=='error': outcome['error']='Model continuation could not be completed.'
+            on_complete(outcome)
+            return False
+        GLib.idle_add(deliver)
+
+    try:
+        request_context.raise_if_cancelled()
+        if not isinstance(config,dict) or not isinstance(conversation,list): raise ValueError
+        config_snapshot=deepcopy(config)
+        history=deepcopy(conversation)
+    except RequestCancelled:
+        finish('cancelled')
+        return
+    except Exception:
+        finish('error')
+        return
+
+    def work():
+        try:
+            request_context.raise_if_cancelled()
+            message=_completion(config_snapshot,history)
+            request_context.raise_if_cancelled()
+            if not isinstance(message,dict): raise ValueError
+            finish('success',deepcopy(message))
+        except RequestCancelled:
+            finish('cancelled')
+        except Exception:
+            finish('error')
+
+    try:
+        threading.Thread(target=work,daemon=True).start()
+    except Exception:
+        finish('error')
+
+
 def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_message, protocol):
     """Return a deep-owned history list with one assistant call and tool result.
 
