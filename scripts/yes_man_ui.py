@@ -8,6 +8,9 @@ import threading
 import re
 import shlex
 import uuid
+import hashlib
+import json
+from copy import deepcopy
 import yes_man
 import yes_man_tool_settings
 from yes_man_request import RequestContext, RequestCancelled
@@ -286,6 +289,14 @@ def mcp_server_actions(nav,server_id):
             # Reload persisted state on the next iteration before displaying it.
 
 
+def _mcp_discovery_identity(server):
+    """Bind in-memory discovery to a connection without retaining its secrets."""
+    fields=('id','transport','url','bearer_token','command','args','env','cwd')
+    encoded=json.dumps({key:server[key] for key in fields if key in server},
+                       sort_keys=True,separators=(',',':')).encode('utf-8')
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def discover_mcp_tools(nav,server_id):
     from mcp_servers import load, validate_server
     active=getattr(nav,'mcp_tool_discovery',None)
@@ -298,6 +309,9 @@ def discover_mcp_tools(nav,server_id):
     except (OSError,ValueError,TypeError,AttributeError,KeyError,RecursionError):
         nav.message='Could not read the saved MCP server configuration.'
         return
+    if not hasattr(nav,'yes_man_mcp_discovered'): nav.yes_man_mcp_discovered={}
+    # Refresh replaces this server's metadata only after successful discovery.
+    nav.yes_man_mcp_discovered.pop(server_id,None)
     state={'done':threading.Event(),'result':None,'context':RequestContext()}
     nav.mcp_tool_discovery=state
     def work(server=server,state=state):
@@ -327,6 +341,9 @@ def discover_mcp_tools(nav,server_id):
             nav.screen.timeout(-1)
             nav.menu('MCP DISCOVERY FAILED',lines+['Back'])
             return
+        nav.yes_man_mcp_discovered[server_id]={
+            'connection_identity':_mcp_discovery_identity(server),
+            'tools':deepcopy(result['tools'])}
         # Display only names/descriptions. Ignore permission-like fields supplied
         # by the server; grants come exclusively from saved local configuration.
         permissions=server.get('tool_permissions',{})
@@ -647,13 +664,28 @@ def chat(nav):
                 if messages and messages[-1]['role']=='user': messages.pop()
                 messages.append(pending)
                 snapshot=list(messages)
+                discovery_snapshot=deepcopy(getattr(nav,'yes_man_mcp_discovered',{}))
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
-                         context=request_context):
+                         context=request_context,discovery=discovery_snapshot):
                     try:
                         context.raise_if_cancelled()
-                        response=yes_man.reply(config,messages,context=context)
+                        discovered=None
+                        if discovery:
+                            from mcp_servers import load, validate_server
+                            try:
+                                servers=[validate_server(row) for row in load()['servers']]
+                                ids=[server['id'] for server in servers]
+                                if len(ids)!=len(set(ids)): raise ValueError
+                                discovered={server['id']:deepcopy(discovery[server['id']]['tools'])
+                                            for server in servers if server['enabled'] and server['id'] in discovery
+                                            and _mcp_discovery_identity(server)==discovery[server['id']]['connection_identity']}
+                            except Exception:
+                                raise ValueError('Could not validate saved MCP discovery for this chat request.') from None
+                        context.raise_if_cancelled()
+                        response=yes_man.reply(config,messages,context=context,
+                                               discovered_by_server=discovered or None)
                         context.raise_if_cancelled()
                         result.append(response)
                     except RequestCancelled:
