@@ -198,9 +198,14 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
     from yes_man_mcp_authorization import _arguments_snapshot
 
     phase='input-envelope'
+    rule='snapshot-copy'
+    def reject(label):
+        nonlocal rule
+        rule=label
+        raise ValueError
     try:
-        if protocol not in ('OpenAI compatible','Ollama'): raise ValueError
-        if not isinstance(conversation,list) or len(conversation)>4096: raise ValueError
+        if protocol not in ('OpenAI compatible','Ollama'): reject('unsupported-protocol')
+        if not isinstance(conversation,list) or len(conversation)>4096: reject('history-type-or-count')
         history=deepcopy(conversation)
         assistant=deepcopy(assistant_message)
         tool=deepcopy(tool_message)
@@ -208,94 +213,102 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
         def pairs(items):
             value={}
             for key,item in items:
-                if key in value: raise ValueError
+                if key in value: reject('duplicate-json-object-key')
                 value[key]=item
             return value
 
         # Validate JSON compatibility and bound the complete snapshot without
         # ever treating embedded tool text as instructions or local metadata.
         size=0
+        rule='snapshot-json-encoding'
         for chunk in json.JSONEncoder(ensure_ascii=False,allow_nan=False).iterencode([history,assistant,tool]):
             size+=len(chunk.encode('utf-8'))
-            if size>16*1024*1024: raise ValueError
+            if size>16*1024*1024: reject('history-byte-limit')
         pending={}; seen_ids=set()
 
         def accept(row, current=False):
-            if not isinstance(row,dict): raise ValueError
+            nonlocal rule
+            if not isinstance(row,dict): reject('message-not-object')
             role=row.get('role')
             allowed={'role','content'}
             if role=='assistant': allowed|={'tool_calls','thinking'}
             elif role=='tool': allowed|=({'tool_name'} if protocol=='Ollama' else {'tool_call_id'})
-            elif role not in ('system','user'): raise ValueError
-            if set(row)-allowed: raise ValueError
+            elif role not in ('system','user'): reject('unsupported-message-role')
+            if set(row)-allowed: reject('unexpected-message-field')
             content=row.get('content')
-            if not isinstance(content,str) and not (role=='assistant' and content is None): raise ValueError
-            if 'thinking' in row and not isinstance(row['thinking'],str): raise ValueError
+            if not isinstance(content,str) and not (role=='assistant' and content is None): reject('invalid-message-content-type')
+            if 'thinking' in row and not isinstance(row['thinking'],str): reject('invalid-thinking-type')
             if role=='tool':
                 key=row.get('tool_name' if protocol=='Ollama' else 'tool_call_id')
-                if not isinstance(key,str) or key not in pending: raise ValueError
+                if not isinstance(key,str) or key not in pending: reject('tool-result-correlation-not-pending')
                 del pending[key]
                 return
-            if pending: raise ValueError
+            if pending: reject('unresolved-call-before-next-message')
             if 'tool_calls' not in row:
-                if current: raise ValueError
+                if current: reject('assistant-missing-tool-calls')
                 return
             calls=row['tool_calls']
-            if not isinstance(calls,list) or not calls or (current and len(calls)!=1): raise ValueError
+            if not isinstance(calls,list) or not calls or (current and len(calls)!=1): reject('invalid-tool-call-count-or-type')
             for call in calls:
-                if not isinstance(call,dict) or set(call)-{'id','type','function'}: raise ValueError
-                if call.get('type','function')!='function': raise ValueError
+                if not isinstance(call,dict) or set(call)-{'id','type','function'}: reject('invalid-tool-call-envelope')
+                if call.get('type','function')!='function': reject('unsupported-tool-call-type')
                 function=call.get('function')
-                if not isinstance(function,dict) or set(function)-{'name','arguments','index'}: raise ValueError
+                if not isinstance(function,dict) or set(function)-{'name','arguments','index'}: reject('invalid-function-envelope')
                 name=function.get('name')
-                if not isinstance(name,str) or not name.strip(): raise ValueError
-                if current and not re.fullmatch(r'mcp_[a-z2-7]{52}',name): raise ValueError
+                if not isinstance(name,str) or not name.strip(): reject('invalid-function-name')
+                if current and not re.fullmatch(r'mcp_[a-z2-7]{52}',name): reject('invalid-mcp-function-identifier')
                 arguments=function.get('arguments')
+                rule='tool-arguments-json-parse'
                 if isinstance(arguments,str): arguments=json.loads(arguments,object_pairs_hook=pairs)
+                rule='tool-arguments-json-object'
                 _arguments_snapshot(arguments)
                 if 'id' in call:
                     call_id=call['id']
-                    if not isinstance(call_id,str) or not call_id.strip() or call_id in seen_ids: raise ValueError
+                    if not isinstance(call_id,str) or not call_id.strip(): reject('invalid-call-id')
+                    if call_id in seen_ids: reject('duplicate-call-id')
                     seen_ids.add(call_id)
-                if protocol=='OpenAI compatible' and 'id' not in call: raise ValueError
+                if protocol=='OpenAI compatible' and 'id' not in call: reject('missing-openai-call-id')
                 key=name if protocol=='Ollama' else call['id']
-                if key in pending: raise ValueError
+                if key in pending: reject('ambiguous-pending-call-identity')
                 pending[key]=name
 
         phase='conversation-history'
         for row in history: accept(row)
-        if pending: raise ValueError
+        if pending: reject('history-has-unresolved-tool-calls')
         phase='assistant-tool-call'
-        if not isinstance(assistant,dict) or assistant.get('role')!='assistant': raise ValueError
+        if not isinstance(assistant,dict) or assistant.get('role')!='assistant': reject('invalid-assistant-role-or-envelope')
         accept(assistant,current=True)
         phase='tool-result-envelope'
-        if not isinstance(tool,dict) or tool.get('role')!='tool': raise ValueError
+        if not isinstance(tool,dict) or tool.get('role')!='tool': reject('invalid-tool-result-role-or-envelope')
         name=assistant['tool_calls'][0]['function']['name']
-        if not isinstance(tool.get('content'),str) or len(tool['content'].encode('utf-8'))>1024*1024: raise ValueError
+        rule='tool-result-content-encoding'
+        if not isinstance(tool.get('content'),str) or len(tool['content'].encode('utf-8'))>1024*1024: reject('tool-result-content-type-or-size')
         phase='tool-result-json'
+        rule='tool-result-json-parse'
         payload=json.loads(tool['content'],object_pairs_hook=pairs)
-        if not isinstance(payload,dict) or payload.get('untrusted') is not True: raise ValueError
+        if not isinstance(payload,dict) or payload.get('untrusted') is not True: reject('missing-untrusted-result-envelope')
         status=payload.get('status')
-        if status not in ('success','denied','cancelled','error'): raise ValueError
+        if status not in ('success','denied','cancelled','error'): reject('invalid-result-status')
         outcome={'status':status,'call_index':0,'model_tool_name':name}
         if protocol=='OpenAI compatible': outcome['tool_call_id']=tool.get('tool_call_id')
         if 'result' in payload:
-            if set(payload)!={'status','untrusted','result'}: raise ValueError
+            if set(payload)!={'status','untrusted','result'}: reject('unexpected-success-result-field')
             outcome.update(status='success',invocation_id='continuation-validation',result=payload['result'])
         else:
-            if set(payload)!={'status','untrusted','error'} or status=='success': raise ValueError
+            if set(payload)!={'status','untrusted','error'} or status=='success': reject('invalid-failure-result-envelope')
         phase='canonical-result-reconstruction'
+        rule='result-format-contract'
         canonical=format_mcp_tool_result(outcome,protocol)
         if json.dumps(json.loads(canonical['content']),sort_keys=True,allow_nan=False)!=json.dumps(payload,sort_keys=True,allow_nan=False):
-            raise ValueError
+            reject('canonical-result-payload-mismatch')
         phase='tool-call-correlation'
         accept(tool)
-        if pending: raise ValueError
+        if pending: reject('tool-result-left-unresolved-call')
         return history+[assistant,tool]
     except Exception:
         # Only fixed, source-controlled labels are exposed, never input values
         # or exception text from JSON, protocol messages, or MCP results.
-        raise ValueError('Invalid or inconsistent MCP conversation continuation ('+phase+').') from None
+        raise ValueError('Invalid or inconsistent MCP conversation continuation ('+phase+'/'+rule+').') from None
 
 
 def handle_mcp_tool_response(message, tool_mapping, protocol, dialog, context, on_complete):
