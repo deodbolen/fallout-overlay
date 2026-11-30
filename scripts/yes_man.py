@@ -824,8 +824,18 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
                 raise ValueError('Only one MCP call without other tool calls is supported. No tool was executed.')
             if turn==3: raise ValueError('No model continuation remains; MCP tool was not executed.')
             if message.get('role','assistant')!='assistant': raise ValueError('Invalid assistant tool-call message.')
+            # Recognition accepts provider response metadata (for example a
+            # stream-aggregation index), but continuation history deliberately
+            # accepts only the protocol's function-call envelope. Preserve the
+            # validated identity, JSON values, and exact correlation ID rather
+            # than copying response-only fields into historical messages.
+            identified=recognized[0]
+            history_call={'type':'function','function':{
+                'name':identified['model_tool_name'],
+                'arguments':deepcopy(identified['arguments'])}}
+            if 'tool_call_id' in identified: history_call['id']=identified['tool_call_id']
             assistant={'role':'assistant','content':message.get('content') or '',
-                       'tool_calls':deepcopy(calls)}
+                       'tool_calls':[history_call]}
             if 'thinking' in message: assistant['thinking']=message['thinking']
             # Validate continuation compatibility before any possibly modifying
             # invocation. This denial message is validation-only, never sent.
