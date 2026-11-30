@@ -736,9 +736,14 @@ def chat(nav):
                     continue
                 cursor(False)
                 nav.screen.timeout(-1)
-                try: picked=pick_chat_tool(nav)
+                try:
+                    if native: portrait(False)
+                    picked=pick_chat_tool(nav)
                 finally:
-                    nav.screen.timeout(100); cursor(True)
+                    try:
+                        if native and not _exit_requested.is_set(): portrait(True)
+                    finally:
+                        nav.screen.timeout(100); cursor(True)
                 if picked is not None: selected_tool,tool_label=picked
                 tool_focus=False
                 status=('Tool selected. Enter sends this exact invocation. Tab / Ctrl+T changes it.' if selected_tool else normal_status)
