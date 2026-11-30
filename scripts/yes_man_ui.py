@@ -145,9 +145,9 @@ def mcp_servers_panel(nav):
     selected=0
     while True:
         visible=max(1,nav.screen.getmaxyx()[0]-7)
-        limit=len(labels)-1 if native else max(0,len(labels)-visible)
+        limit=len(labels)-1
         selected=max(0,min(selected,limit))
-        nav.draw('MCP Servers',labels,selected,highlight=native,
+        nav.draw('MCP Servers',labels,selected,highlight=True,
                  detail='Configure external MCP servers and manage their tools.')
         key=nav.menu_key()
         if key in ('\x1b','\x7f',curses.KEY_BACKSPACE,'q','Q'): return
@@ -158,13 +158,12 @@ def mcp_servers_panel(nav):
                     labels,identifiers=refresh_servers()
                     selected=next((index for index,identifier in enumerate(identifiers)
                                    if identifier==added['id']),0)
-            elif native and identifiers[selected] is not None:
-                changed=mcp_server_actions(nav,identifiers[selected])
-                if changed is not None:
-                    labels,identifiers=refresh_servers()
-                    selected=next((index for index,identifier in enumerate(identifiers)
-                                   if identifier==changed['id']),0)
-            elif not native: return
+            elif identifiers[selected] is not None:
+                server_id=identifiers[selected]
+                mcp_server_actions(nav,server_id)
+                labels,identifiers=refresh_servers()
+                selected=next((index for index,identifier in enumerate(identifiers)
+                               if identifier==server_id),0)
         elif key in (curses.KEY_DOWN,'j'): selected+=1
         elif key in (curses.KEY_UP,'k'): selected-=1
         elif key==curses.KEY_NPAGE: selected+=visible
