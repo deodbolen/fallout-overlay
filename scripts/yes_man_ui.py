@@ -10,6 +10,7 @@ import shlex
 import uuid
 import hashlib
 import json
+import queue
 from copy import deepcopy
 import yes_man
 import yes_man_tool_settings
@@ -504,17 +505,79 @@ def test_connection(nav,config):
     finally: nav.screen.timeout(-1)
 
 
+def _start_yes_man_discovery(nav):
+    """Discover enabled saved servers off-thread, without granting permissions."""
+    previous=getattr(nav,'yes_man_auto_discovery',None)
+    if previous is not None: previous['context'].cancel()
+    state={'context':RequestContext(),'events':queue.SimpleQueue(),'done':threading.Event(),
+           'total':0,'completed':0,'failed':0}
+    nav.yes_man_auto_discovery=state
+    def work():
+        try:
+            from mcp_servers import load, validate_server
+            from yes_man_mcp_test import run_discovery
+            servers=[validate_server(row) for row in load()['servers']]
+            ids=[server['id'] for server in servers]
+            if len(ids)!=len(set(ids)): raise ValueError
+            servers=[server for server in servers if server['enabled']]
+            state['events'].put(('start',[server['id'] for server in servers]))
+            for server in servers:
+                if state['context'].is_cancelled(): break
+                try:
+                    result=run_discovery(server,context=state['context'])
+                    entry=({'connection_identity':_mcp_discovery_identity(server),
+                            'tools':deepcopy(result['tools'])} if result.get('ok') is True else None)
+                except Exception:
+                    entry=None
+                if state['context'].is_cancelled(): break
+                state['events'].put(('result',(server['id'],entry)))
+        except Exception:
+            state['events'].put(('error',None))
+        finally:
+            state['done'].set()
+    try: threading.Thread(target=work,daemon=True).start()
+    except RuntimeError:
+        state['events'].put(('error',None)); state['done'].set()
+    return state
+
+
+def _collect_yes_man_discovery(nav):
+    """Only the navigator thread updates its discovery cache and UI counters."""
+    state=getattr(nav,'yes_man_auto_discovery',None)
+    if state is None or state['context'].is_cancelled(): return state
+    if not hasattr(nav,'yes_man_mcp_discovered'): nav.yes_man_mcp_discovered={}
+    while True:
+        try: event,value=state['events'].get_nowait()
+        except queue.Empty: break
+        if event=='start':
+            state['total']=len(value)
+            for server_id in value: nav.yes_man_mcp_discovered.pop(server_id,None)
+        elif event=='result':
+            server_id,entry=value
+            state['completed']+=1
+            if entry is not None: nav.yes_man_mcp_discovered[server_id]=entry
+            else: state['failed']+=1
+        else:
+            state['failed']+=1
+    return state
+
+
 def run(nav):
     if not hasattr(nav,'yes_man_messages'): nav.yes_man_messages=[]
-    while True:
-        choice=nav.menu('YES MAN // PERSONAL ASSISTANT',['Chat','New conversation','Select LLM profile','Back'],
-                        detail=nav.message or 'Yes Man is ready to help!')
-        if choice is None or choice==3: return
-        if choice==1: nav.yes_man_messages=[]; nav.message='New conversation started.'
-        elif choice==2: select_profile(nav)
-        else:
-            chat(nav)
-            return
+    discovery=_start_yes_man_discovery(nav)
+    try:
+        while True:
+            _collect_yes_man_discovery(nav)
+            choice=nav.menu('YES MAN // PERSONAL ASSISTANT',['Chat','New conversation','Select LLM profile','Back'],
+                            detail=nav.message or 'Yes Man is ready. Configured MCP tools discover in the background.')
+            if choice is None or choice==3: return
+            if choice==1: nav.yes_man_messages=[]; nav.message='New conversation started.'
+            elif choice==2: select_profile(nav)
+            else:
+                chat(nav)
+                return
+    finally:
+        discovery['context'].cancel()
 
 
 def portrait(visible):
@@ -574,6 +637,7 @@ def pick_chat_tool(nav):
     from yes_man_tools import ToolRegistry
     from yes_man_mcp_runtime import prepare_conversation_mcp_tools
     from yes_man_mcp_authorization import _arguments_snapshot
+    auto=_collect_yes_man_discovery(nav)
     try:
         servers=[validate_server(row) for row in load()['servers']]
         ids=[server['id'] for server in servers]
@@ -590,7 +654,8 @@ def pick_chat_tool(nav):
         return None
     labels=['No tool — normal chat']+[names[row['server_id']]+' // '+row['tool_name'] for row in bindings]
     if not bindings:
-        nav.menu('SELECT TOOL',['No enabled tools available.','Discover tools in Settings > Tools > MCP Servers.',
+        nav.menu('SELECT TOOL',['Tool discovery is still running. Try again shortly.' if auto and not auto['done'].is_set()
+                                else 'No enabled tools available.','Discover tools in Settings > Tools > MCP Servers.',
                                 'Enable the server and choose a tool permission.','Back'])
         return None
     choice=nav.menu('SELECT TOOL',labels+['Cancel'],
@@ -704,7 +769,12 @@ def chat(nav):
     try:
         while True:
             if _exit_requested.is_set(): return
-            offset,visible=chat_panel(nav,messages,field,offset,status,native,tool_label,tool_focus)
+            auto=_collect_yes_man_discovery(nav)
+            discovery_status=''
+            if auto is not None and not auto['context'].is_cancelled():
+                if not auto['done'].is_set(): discovery_status='   MCP discovering: '+str(auto['completed'])+'/'+str(auto['total'])
+                elif auto['failed']: discovery_status='   MCP discovery: '+str(auto['failed'])+' server(s) unavailable.'
+            offset,visible=chat_panel(nav,messages,field,offset,status+discovery_status,native,tool_label,tool_focus)
             if _exit_requested.is_set(): return
             if task and done.is_set():
                 task=None
