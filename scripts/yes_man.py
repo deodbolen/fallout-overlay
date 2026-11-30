@@ -656,7 +656,44 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     config=validate(config)
     target=endpoint(config)
     ollama=config['protocol']=='Ollama'
-    payload={'model':config['model'],'messages':messages,'stream':False}
+    outbound_messages=messages
+    if not ollama:
+        try:
+            # OpenAI chat-completions requires a JSON string here; internal
+            # MCP/Ollama histories may legitimately retain an argument object.
+            outbound_messages=deepcopy(messages)
+            if not isinstance(outbound_messages,list): raise ValueError
+            def object_pairs(items):
+                value={}
+                for key,item in items:
+                    if key in value: raise ValueError
+                    value[key]=item
+                return value
+            def validate_json(value):
+                if type(value) is dict:
+                    if any(type(key) is not str for key in value): raise ValueError
+                    for item in value.values(): validate_json(item)
+                elif type(value) is list:
+                    for item in value: validate_json(item)
+                elif value is not None and type(value) not in (str,bool,int,float): raise ValueError
+            for message in outbound_messages:
+                if not isinstance(message,dict): raise ValueError
+                if message.get('role')!='assistant' or message.get('tool_calls') is None: continue
+                if not isinstance(message['tool_calls'],list): raise ValueError
+                for call in message['tool_calls']:
+                    if not isinstance(call,dict) or not isinstance(call.get('function'),dict): raise ValueError
+                    function=call['function']
+                    arguments=function.get('arguments')
+                    parsed=json.loads(arguments,object_pairs_hook=object_pairs) if isinstance(arguments,str) else arguments
+                    if type(parsed) is not dict: raise ValueError
+                    validate_json(parsed)
+                    encoded=json.dumps(parsed,ensure_ascii=True,separators=(',',':'),allow_nan=False)
+                    # Validate strings but preserve their exact original JSON;
+                    # never double encode an already serialized argument object.
+                    if not isinstance(arguments,str): function['arguments']=encoded
+        except Exception:
+            raise ValueError('Invalid historical assistant tool-call arguments for OpenAI-compatible request.') from None
+    payload={'model':config['model'],'messages':outbound_messages,'stream':False}
     if tool_definitions is not None:
         if tool_definitions:
             payload['tools']=tool_definitions
