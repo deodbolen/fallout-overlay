@@ -18,6 +18,7 @@ from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
 from chat_transcript import ChatTranscript
+from chat_markdown import BOLD, ITALIC, CODE, HEADING, render_message, safe_text
 
 
 # A separate GUI exit signal avoids relying solely on bytes queued in VTE.
@@ -712,22 +713,67 @@ def pick_chat_tool(nav):
                 names[binding['server_id']]+' / '+binding['tool_name'])
 
 
+def _chat_colors(nav):
+    """Reserve chat pairs 2–7; pair 1 remains the navigator's terminal green."""
+    colored=curses.has_colors()
+    colors=getattr(curses,'COLORS',0); pairs=getattr(curses,'COLOR_PAIRS',0)
+    changeable=colored and curses.can_change_color()
+    try: italic=bool(getattr(curses,'A_ITALIC',0) and curses.tigetstr('sitm'))
+    except curses.error: italic=False
+    key=(colored,colors,pairs,changeable,italic)
+    cached=getattr(nav,'yes_man_chat_colors',None)
+    if isinstance(cached,dict) and cached.get('key')==key: return cached
+    base=curses.color_pair(1) if colored else 0
+    palette={'key':key,'frame':base,'assistant':base,'assistant_label':base|curses.A_BOLD,
+             'user':base,'user_label':base|curses.A_BOLD|curses.A_UNDERLINE,
+             'notice':base,'notice_label':base|curses.A_BOLD,
+             'tool':base,'tool_label':base|curses.A_BOLD,
+             'error':base|curses.A_BOLD,'error_label':base|curses.A_BOLD|curses.A_REVERSE,
+             'italic':getattr(curses,'A_ITALIC',0) if italic else curses.A_UNDERLINE}
+    try:
+        if colored and pairs>=8:
+            background=-1
+            if changeable and colors>25:
+                for index,rgb in {20:(25,90,40),21:(350,650,750),22:(820,900,920),
+                                  23:(470,650,520),24:(550,760,600),25:(1000,550,550)}.items():
+                    curses.init_color(index,*rgb)
+                background=20
+                foregrounds=(curses.COLOR_GREEN,21,22,24,23,25)
+            elif colors>=256:
+                foregrounds=(curses.COLOR_GREEN,73,253,108,109,203)
+            else:
+                foregrounds=(curses.COLOR_GREEN,curses.COLOR_CYAN,curses.COLOR_WHITE,
+                             curses.COLOR_CYAN,curses.COLOR_GREEN,curses.COLOR_RED)
+            for pair,foreground in enumerate(foregrounds,2): curses.init_pair(pair,foreground,background)
+            palette.update(frame=curses.color_pair(2),assistant=curses.color_pair(2),
+                           assistant_label=curses.color_pair(2)|curses.A_BOLD,
+                           user_label=curses.color_pair(3)|curses.A_BOLD,user=curses.color_pair(4),
+                           notice_label=curses.color_pair(5)|curses.A_BOLD,notice=curses.color_pair(6),
+                           tool_label=curses.color_pair(5)|curses.A_BOLD,tool=curses.color_pair(6),
+                           error_label=curses.color_pair(7)|curses.A_BOLD,error=curses.color_pair(7)|curses.A_BOLD)
+    except curses.error: pass
+    nav.yes_man_chat_colors=palette
+    return palette
+
+
 def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False,thinking_context=None):
     screen=nav.screen; height,width=screen.getmaxyx()
     left=int(width*.35) if width>=60 else 1
     right=width-2; top=4; bottom=height-4
     capacity=max(1,right-left-3); visible=max(1,bottom-top-5)
     nav.draw('YES MAN // CHAT',[],detail=status,refresh=False)
-    attr=curses.color_pair(1)
-    try:
-        if curses.has_colors() and curses.can_change_color() and curses.COLORS>20:
-            curses.init_color(20,25,90,40)
-            curses.init_pair(2,curses.COLOR_GREEN,20)
-            attr=curses.color_pair(2)
-    except curses.error: pass
-    def put(row,col,text,style=0):
+    palette=_chat_colors(nav)
+    attr=palette['frame']
+    def put(row,col,text,style=0,base=None):
         if row<0 or row>=height-1 or col<0 or col>=width-1: return
-        try: screen.addnstr(row,col,text,max(1,width-col-1),attr|style)
+        visible=[]; columns=0
+        for char in safe_text(text):
+            size=cells(char)
+            if columns+size>width-col-1: break
+            visible.append(char); columns+=size
+        text=''.join(visible)
+        # Clip in display cells first, never partway through UTF-8 bytes.
+        try: screen.addnstr(row,col,text,len(text.encode('utf-8')),(attr if base is None else base)|style)
         except curses.error: pass
     for row in range(top,bottom+1): put(row,left,' '*max(1,right-left+1))
     put(top,left,'┌'+'─'*max(1,right-left-1)+'┐')
@@ -756,14 +802,29 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
     # The indicator belongs to the active request, never to stored messages or
     # the permanent wrapping cache. Keep the virtual tail viewport-sized so
     # showing/hiding it cannot copy or rewrap the accumulated transcript.
-    thinking_lines=(['SYSTEM']+wrap_chat_line('Yes Man is thinking…',capacity)+['']
+    thinking_lines=(render_message('notice','Yes Man is thinking…',capacity,wrap_chat_line)
                     if thinking_context is not None and not thinking_context.is_cancelled() else [])
     offset=max(0,min(offset,max(0,len(lines)+len(thinking_lines)-visible)))
     shown_lines=lines[offset:offset+visible]
     if len(shown_lines)<visible:
         start=max(0,offset-len(lines))
         shown_lines+=thinking_lines[start:start+visible-len(shown_lines)]
-    for row,line in enumerate(shown_lines,top+1): put(row,left+2,line)
+    for row,line in enumerate(shown_lines,top+1):
+        role=getattr(line,'role','notice')
+        if role not in ('user','assistant','notice','tool','error'): role='notice'
+        label=getattr(line,'label',False)
+        base=palette[role+('_label' if label else '')]
+        if label: put(row,left+1,'!' if role=='error' else '>' if role=='user' else '|',base=base)
+        column=left+2
+        for text,flags in getattr(line,'runs',((str(line),0),)):
+            if label: text=text[:capacity]
+            style=0
+            if flags&BOLD: style|=curses.A_BOLD
+            if flags&ITALIC: style|=palette['italic']
+            if flags&CODE: style|=curses.A_REVERSE
+            if flags&HEADING: style|=curses.A_UNDERLINE
+            put(row,column,text,style,base=base)
+            column+=cells(text)
     start=0
     while start<field.position and cells(field.value[start:field.position])>=capacity: start+=1
     shown=''

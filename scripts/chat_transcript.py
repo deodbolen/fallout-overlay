@@ -1,5 +1,6 @@
 """Display-only Yes Man transcript with mutation-aware wrapped-line caching."""
 from collections.abc import MutableSequence
+from chat_markdown import render_message
 
 
 class _Message(dict):
@@ -53,11 +54,7 @@ class _Message(dict):
     def wrapped(self, width, wrap):
         key = (self['role'], self['content'], width)
         if key != self._layout_key:
-            lines = [{'user': 'YOU', 'assistant': 'YES MAN', 'error': 'ERROR',
-                      'tool': 'MCP TOOL', 'notice': 'SYSTEM'}.get(self['role'], 'SYSTEM')]
-            for line in self['content'].splitlines():
-                lines.extend(wrap(line, width))
-            lines.append('')
+            lines = render_message(self['role'], self['content'], width, wrap)
             self._lines = tuple(lines)
             self._layout_key = key
         return self._lines
