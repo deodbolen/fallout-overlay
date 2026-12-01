@@ -18,7 +18,7 @@ from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
 from chat_transcript import ChatTranscript
-from chat_markdown import BOLD, ITALIC, CODE, HEADING, render_message, safe_text
+from chat_markdown import BOLD, ITALIC, CODE, HEADING, STRIKE, LINK, render_message, safe_text
 
 
 # A separate GUI exit signal avoids relying solely on bytes queued in VTE.
@@ -823,6 +823,8 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
             if flags&ITALIC: style|=palette['italic']
             if flags&CODE: style|=curses.A_REVERSE
             if flags&HEADING: style|=curses.A_UNDERLINE
+            if flags&STRIKE: style|=getattr(curses,'A_STRIKEOUT',0) or (curses.A_DIM|curses.A_UNDERLINE)
+            if flags&LINK: style|=curses.A_UNDERLINE
             put(row,column,text,style,base=base)
             column+=cells(text)
     start=0
