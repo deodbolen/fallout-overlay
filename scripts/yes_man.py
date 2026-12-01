@@ -874,7 +874,14 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
             outcome=mcp_response_handler(message,mapping,config['protocol'],context=context)
             if context is not None: context.raise_if_cancelled()
             if not isinstance(outcome,dict) or outcome.get('ok') is not True:
-                raise ValueError('MCP response could not be returned; execution outcome may be unknown. No retry was attempted.')
+                # Only fixed application-generated bridge errors are displayable;
+                # never promote arbitrary exception/server text into diagnostics.
+                detail=outcome.get('error') if isinstance(outcome,dict) else None
+                safe_errors=('MCP result exceeds the navigator bridge limit or could not be returned.',
+                             'MCP response could not be handled or formatted.',
+                             'MCP response bridge could not start.')
+                if not isinstance(detail,str) or detail not in safe_errors: detail='MCP response could not be returned.'
+                raise ValueError(detail+' Execution outcome may be unknown; no retry was attempted.')
             try:
                 conversation=prepare_mcp_conversation_continuation(
                     conversation,assistant,outcome.get('tool_message'),config['protocol'])

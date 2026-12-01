@@ -929,8 +929,9 @@ def chat(nav):
                                                 if 'structuredContent' in tool_result:
                                                     details.append(json.dumps(tool_result['structuredContent'],ensure_ascii=False,indent=2))
                                                 activity.put({'role':'tool','content':'\n'.join(details)})
-                                            else:
-                                                activity.put({'role':'error','content':'MCP result could not be returned. Execution outcome may be unknown; no retry was attempted.'})
+                                            # Failed delivery is reported once
+                                            # by reply() through the chat error
+                                            # path, preserving its safe detail.
                                         except Exception:
                                             # Display failures cannot change execution or trigger a retry.
                                             activity.put({'role':'notice','content':'MCP response received; detailed activity could not be displayed.'})
