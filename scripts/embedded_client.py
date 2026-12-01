@@ -4,6 +4,7 @@ import os
 import socket
 import time
 import uuid
+from mcp_delivery import MCP_FRAME_LIMIT, read_response
 
 
 def request(command,*,socket_path=None,timeout=None,**details):
@@ -12,9 +13,8 @@ def request(command,*,socket_path=None,timeout=None,**details):
         connection.connect(socket_path if socket_path is not None else os.environ['FALLOUT_EMBEDDED_SOCKET'])
         connection.sendall(json.dumps({'command':command,**details}).encode()+b'\n')
         stream=connection.makefile('rb')
-        line=stream.readline(65537)
-        if not line: raise OSError('Embedded terminal host disconnected.')
-        response=json.loads(line)
+        limit=MCP_FRAME_LIMIT if command=='mcp_response_poll' else 65536
+        response=read_response(stream,limit)
         if 'error' in response: raise ValueError(response['error'])
         return response
 

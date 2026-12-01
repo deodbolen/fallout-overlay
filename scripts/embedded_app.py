@@ -33,6 +33,7 @@ import navigator_settings
 import crt_settings
 from terminal_text import vte_text,export_text
 from network_discovery import Discovery
+from mcp_delivery import checked_outcome, encode_poll_response
 
 NAV_FONT='DejaVu Sans Mono 16'
 SHELL_FONT='DejaVu Sans Mono 14'
@@ -681,14 +682,7 @@ class Host:
                             self.mcp_request=state
                             def completed(outcome):
                                 if state['outcome'] is not None: return
-                                # The navigator socket uses a 64 KiB response
-                                # limit. Fail explicitly instead of truncating
-                                # a result or retrying a completed tool call.
-                                try:
-                                    if len(json.dumps(outcome).encode('utf-8'))>60000: raise ValueError
-                                    state['outcome']=outcome
-                                except Exception:
-                                    state['outcome']={'ok':False,'error':'MCP result exceeds the navigator bridge limit or could not be returned.'}
+                                state['outcome']=checked_outcome(outcome)
                             try:
                                 handle_mcp_tool_response(request['message'],request['tool_mapping'],request['protocol'],
                                                          self.mcp_dialog,state['context'],completed)
@@ -743,7 +737,9 @@ class Host:
                 GLib.idle_add(dispatch)
                 while not done.wait(.2):
                     if self.closed: return
-                connection.sendall(json.dumps(response).encode()+b'\n')
+                encoded=(encode_poll_response(response) if request.get('command')=='mcp_response_poll'
+                         else json.dumps(response).encode()+b'\n')
+                connection.sendall(encoded)
             except (OSError,ValueError,KeyError) as error:
                 try: connection.sendall(json.dumps({'error':str(error)}).encode()+b'\n')
                 except OSError: pass
