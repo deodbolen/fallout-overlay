@@ -12,8 +12,8 @@ from yes_man_tools import ToolRegistry
 import yes_man_tool_settings
 
 APP={'name':'Yes Man','path':'builtin:yes-man','builtin':'yes-man','terminal':True,'exec':''}
-DEFAULT={'protocol':'OpenAI compatible','url':'http://localhost:11434/v1','model':'','api_key':'','verify_tls':True,'search_enabled':True,'search_url':'http://127.0.0.1:8888'}
-CONNECTION_FIELDS=('protocol','url','model','api_key','verify_tls')
+DEFAULT={'protocol':'OpenAI compatible','api_protocol':'chat_completions','url':'http://localhost:11434/v1','model':'','api_key':'','verify_tls':True,'search_enabled':True,'search_url':'http://127.0.0.1:8888'}
+CONNECTION_FIELDS=('protocol','api_protocol','url','model','api_key','verify_tls')
 SYSTEM=Path(__file__).with_name('yes_man_prompt.txt').read_text(encoding='utf-8').strip()
 
 
@@ -40,6 +40,7 @@ def validate(config):
         raise ValueError('Enter an http:// or https:// server address without credentials, query, or fragment.')
     if any(ord(c)<32 for c in config['url']+config['api_key']): raise ValueError('Server address and API key cannot contain control characters.')
     if config['protocol'] not in ('OpenAI compatible','Ollama'): raise ValueError('Choose a supported server type.')
+    if config['api_protocol'] not in ('chat_completions','responses'): raise ValueError('Choose a supported API protocol.')
     if not config['model']: raise ValueError('Enter a model name installed on your server.')
     return config
 

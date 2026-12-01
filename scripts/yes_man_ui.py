@@ -52,9 +52,10 @@ def configure(nav):
         choice=nav.menu('SETTINGS // LLM CONNECTIONS'+(' // '+yes_man.active_profile() if yes_man.active_profile() else ''),[
             'Server type: '+config['protocol'],'Server address: '+config['url'],
             'Model: '+(config['model'] or '(required)'),
-            'API key: '+('Saved' if config['api_key'] else 'None'), 'Save','Test connection','Verify TLS certificate: '+('On' if config['verify_tls'] else 'Off'),'Save as profile','Select profile','Cancel'],
+            'API key: '+('Saved' if config['api_key'] else 'None'), 'Save','Test connection','Verify TLS certificate: '+('On' if config['verify_tls'] else 'Off'),'Save as profile','Select profile',
+            'API Protocol: '+{'chat_completions':'Chat Completions','responses':'Responses API'}.get(config['api_protocol'],'(invalid)'), 'Cancel'],
             detail=nav.message or 'Use your LLM API address. Localhost refers to the machine running Fallout.')
-        if choice is None or choice==9: return
+        if choice is None or choice==10: return
         if choice==0:
             kind=nav.menu('SERVER TYPE',['OpenAI compatible','Ollama','Cancel'])
             if kind in (0,1):
@@ -85,6 +86,10 @@ def configure(nav):
         elif choice==8:
             selected=select_profile(nav)
             if selected is not None: config=selected
+        elif choice==9:
+            selected=nav.menu('API Protocol',['Chat Completions','Responses API'],
+                              detail='Per-profile preference only. Responses API communication is not implemented yet.')
+            if selected in (0,1): config['api_protocol']=('chat_completions','responses')[selected]
 
 
 def select_profile(nav):
