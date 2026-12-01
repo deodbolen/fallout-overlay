@@ -712,7 +712,7 @@ def pick_chat_tool(nav):
                 names[binding['server_id']]+' / '+binding['tool_name'])
 
 
-def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False):
+def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False,thinking_context=None):
     screen=nav.screen; height,width=screen.getmaxyx()
     left=int(width*.35) if width>=60 else 1
     right=width-2; top=4; bottom=height-4
@@ -753,8 +753,17 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
             nav.yes_man_transcript_layout=layout
         layout.sync(messages)
     lines=layout.wrapped_lines(capacity,wrap_chat_line)
-    offset=max(0,min(offset,max(0,len(lines)-visible)))
-    for row,line in enumerate(lines[offset:offset+visible],top+1): put(row,left+2,line)
+    # The indicator belongs to the active request, never to stored messages or
+    # the permanent wrapping cache. Keep the virtual tail viewport-sized so
+    # showing/hiding it cannot copy or rewrap the accumulated transcript.
+    thinking_lines=(['SYSTEM']+wrap_chat_line('Yes Man is thinking…',capacity)+['']
+                    if thinking_context is not None and not thinking_context.is_cancelled() else [])
+    offset=max(0,min(offset,max(0,len(lines)+len(thinking_lines)-visible)))
+    shown_lines=lines[offset:offset+visible]
+    if len(shown_lines)<visible:
+        start=max(0,offset-len(lines))
+        shown_lines+=thinking_lines[start:start+visible-len(shown_lines)]
+    for row,line in enumerate(shown_lines,top+1): put(row,left+2,line)
     start=0
     while start<field.position and cells(field.value[start:field.position])>=capacity: start+=1
     shown=''
@@ -817,7 +826,13 @@ def chat(nav):
             if auto is not None and not auto['context'].is_cancelled():
                 if not auto['done'].is_set(): discovery_status='   MCP discovering: '+str(auto['completed'])+'/'+str(auto['total'])
                 elif auto['failed']: discovery_status='   MCP discovery: '+str(auto['failed'])+' server(s) unavailable.'
-            offset,visible=chat_panel(nav,transcript,field,offset,status+discovery_status,native,tool_label,tool_focus)
+            thinking_context=(request_context if task is not None and not done.is_set() else None)
+            shown_status=status
+            if task is not None:
+                if done.is_set(): shown_status=normal_status
+                elif request_context.is_cancelled(): shown_status='Request cancelled; waiting for background cleanup.'
+            offset,visible=chat_panel(nav,transcript,field,offset,shown_status+discovery_status,native,
+                                      tool_label,tool_focus,thinking_context=thinking_context)
             if _exit_requested.is_set(): return
             if task and done.is_set():
                 # Drain final worker events before its assistant answer/error,
@@ -829,6 +844,7 @@ def chat(nav):
                         transcript.append(event); offset=10**9
                 task=None
                 if request_context.is_cancelled():
+                    status=normal_status
                     continue
                 if errors:
                     transcript.append({'role':'error','content':str(errors[0])})
@@ -891,7 +907,6 @@ def chat(nav):
                 if messages and messages[-1]['role']=='user': messages.pop()
                 messages.append(pending)
                 transcript.append(deepcopy(pending))
-                transcript.append({'role':'notice','content':'Yes Man is thinking…'})
                 snapshot=list(messages)
                 discovery_snapshot=deepcopy(getattr(nav,'yes_man_mcp_discovered',{}))
                 offset=10**9
@@ -952,7 +967,7 @@ def chat(nav):
                         context.raise_if_cancelled()
                         result.append(response)
                     except RequestCancelled:
-                        pass
+                        context.cancel()
                     except Exception as error:
                         if not context.is_cancelled(): errors.append(error)
                     finally: done.set()

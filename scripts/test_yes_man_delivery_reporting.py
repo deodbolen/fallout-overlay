@@ -60,7 +60,12 @@ class DeliveryReportingTests(unittest.TestCase):
         self.assertEqual(calls, 2)
         self.assertFalse([row for row in nav.yes_man_display_messages if row['role'] == 'error'])
         self.assertTrue(any('Health is good.' in row['content'] for row in nav.yes_man_display_messages))
+        tool_entries = [row for row in nav.yes_man_display_messages if row['role'] == 'tool']
+        self.assertEqual(len(tool_entries), 2)
+        self.assertIn('requested. Waiting for approval or execution.', tool_entries[0]['content'])
         self.assertEqual(nav.yes_man_messages[-1], {'role': 'assistant', 'content': 'All good.'})
+        self.assertFalse(any(row['role'] == 'notice' and row['content'] == 'Yes Man is thinking…'
+                             for row in nav.yes_man_display_messages))
 
     def test_sanitized_delivery_errors_appear_once_with_warning(self):
         for detail in ('MCP result exceeds the navigator bridge limit or could not be returned.',
