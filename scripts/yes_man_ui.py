@@ -17,6 +17,7 @@ import yes_man_tool_settings
 from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
+from chat_transcript import ChatTranscript
 
 
 # A separate GUI exit signal avoids relying solely on bytes queued in VTE.
@@ -743,12 +744,15 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
         art_left=max(1,(left-art_width)//2)
         art_top=top+max(0,(bottom-top-len(artwork))//2)
         for row,line in enumerate(artwork,art_top): put(row,art_left,line)
-    lines=[]
-    for message in messages:
-        lines.append({'user':'YOU','assistant':'YES MAN','error':'ERROR','tool':'MCP TOOL','notice':'SYSTEM'}.get(message['role'],'SYSTEM'))
-        for line in message['content'].splitlines():
-            lines.extend(wrap_chat_line(line,capacity))
-        lines.append('')
+    if isinstance(messages,ChatTranscript):
+        layout=messages
+    else:
+        layout=getattr(nav,'yes_man_transcript_layout',None)
+        if not isinstance(layout,ChatTranscript):
+            layout=ChatTranscript()
+            nav.yes_man_transcript_layout=layout
+        layout.sync(messages)
+    lines=layout.wrapped_lines(capacity,wrap_chat_line)
     offset=max(0,min(offset,max(0,len(lines)-visible)))
     for row,line in enumerate(lines[offset:offset+visible],top+1): put(row,left+2,line)
     start=0
@@ -774,7 +778,9 @@ def chat(nav):
     # Display-only events must never become model conversation/routing data.
     if getattr(nav,'yes_man_display_source',None) is not messages:
         nav.yes_man_display_source=messages
-        nav.yes_man_display_messages=deepcopy(messages)
+        nav.yes_man_display_messages=ChatTranscript(messages)
+    elif not isinstance(nav.yes_man_display_messages,ChatTranscript):
+        nav.yes_man_display_messages=ChatTranscript(nav.yes_man_display_messages)
     transcript=nav.yes_man_display_messages
     discovery_progress=None
     activity=queue.SimpleQueue()
