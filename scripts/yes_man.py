@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from ssh_manager import config_dir, atomic_json
 from yes_man_request import RequestContext
 from yes_man_tools import ToolRegistry
+from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN, LEGACY_MCP_TOOL_ALIAS_PATTERN
 import yes_man_tool_settings
 
 APP={'name':'Yes Man','path':'builtin:yes-man','builtin':'yes-man','terminal':True,'exec':''}
@@ -267,7 +268,9 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
                 if not isinstance(function,dict) or set(function)-{'name','arguments','index'}: reject('invalid-function-envelope')
                 name=function.get('name')
                 if not isinstance(name,str) or not name.strip(): reject('invalid-function-name')
-                if current and not re.fullmatch(r'mcp_[a-z2-7]{52}',name): reject('invalid-mcp-function-identifier')
+                if current and not re.fullmatch(MCP_TOOL_ALIAS_PATTERN,name):
+                    if re.fullmatch(LEGACY_MCP_TOOL_ALIAS_PATTERN,name): reject('legacy-mcp-alias-rediscover-tools')
+                    reject('invalid-mcp-function-identifier')
                 arguments=function.get('arguments')
                 rule='tool-arguments-json-parse'
                 if isinstance(arguments,str): arguments=json.loads(arguments,object_pairs_hook=pairs)
@@ -424,7 +427,10 @@ def format_mcp_tool_result(outcome, protocol):
         if status not in ('success','denied','cancelled','error'): raise ValueError
         if type(outcome.get('call_index')) is not int or outcome['call_index']<0: raise ValueError
         name=outcome.get('model_tool_name')
-        if not isinstance(name,str) or not re.fullmatch(r'mcp_[a-z2-7]{52}',name): raise ValueError
+        # Formatting completed legacy outcomes is safe; it grants no execution
+        # authority. Current calls must match the newly generated trusted map.
+        if not isinstance(name,str) or not (re.fullmatch(MCP_TOOL_ALIAS_PATTERN,name) or
+                                            re.fullmatch(LEGACY_MCP_TOOL_ALIAS_PATTERN,name)): raise ValueError
         for field in ('tool_call_id','invocation_id'):
             if field in outcome and (not isinstance(outcome[field],str) or not outcome[field].strip() or len(outcome[field])>1024):
                 raise ValueError
@@ -838,6 +844,9 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
         builtin_names={definition['function']['name'] for definition in registry.definitions()}
         for call in calls:
             if call['function']['name'] not in mapping and call['function']['name'] not in builtin_names:
+                import re
+                if re.fullmatch(LEGACY_MCP_TOOL_ALIAS_PATTERN,call['function']['name']):
+                    raise ValueError('Model requested an outdated MCP alias. Rediscover tools and submit a new invocation. No tool was executed.')
                 raise ValueError('Model requested an unavailable tool. No tool was executed.')
         if recognized:
             if len(calls)!=1 or len(recognized)!=1 or mcp_used or not callable(mcp_response_handler):

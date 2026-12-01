@@ -3,8 +3,12 @@ from copy import deepcopy
 import base64
 import hashlib
 import json
+import re
 
 from mcp_servers import validate_tool_permission
+
+MCP_TOOL_ALIAS_PATTERN = r'mcp_[A-Za-z0-9_]{1,30}__[a-z2-7]{20}'
+LEGACY_MCP_TOOL_ALIAS_PATTERN = r'mcp_[a-z2-7]{52}'
 
 
 def prepare_conversation_mcp_tools(registry, discovered_by_server):
@@ -478,6 +482,8 @@ def build_tool_mapping(model_records):
             'description': function.get('description'),
             'inputSchema': function.get('parameters'), 'permission': permission}])[0]
         if model_name != normalized['definition']['function']['name']:
+            if re.fullmatch(LEGACY_MCP_TOOL_ALIAS_PATTERN, model_name):
+                raise ValueError('Legacy MCP aliases cannot authorize new calls. Rediscover tools and submit a new invocation.')
             raise ValueError('Model MCP tool name does not match its original identity.')
         identity = (normalized['server_id'], normalized['tool_name'])
         if identity in identities:
@@ -521,11 +527,12 @@ def model_tool_definitions(eligible_records):
             raise ValueError('Duplicate eligible MCP tool identity.')
         identities.add(identity)
         try:
-            # An encoded pair avoids ambiguous concatenation. A full SHA-256
-            # digest in base32 yields a stable 56-character ASCII identifier,
-            # within the function-name limit and outside built-in names.
+            # The label is presentation only. Hash the complete original pair,
+            # not its sanitized/truncated form; routing still uses the mapping.
             encoded = json.dumps(identity, ensure_ascii=True, separators=(',', ':')).encode('ascii')
-            identifier = 'mcp_' + base64.b32encode(hashlib.sha256(encoded).digest()).decode('ascii').rstrip('=').lower()
+            tag = base64.b32encode(hashlib.sha256(encoded).digest()).decode('ascii').rstrip('=').lower()[:20]
+            readable = re.sub(r'[^A-Za-z0-9_]+', '_', name).strip('_')[:30] or 'tool'
+            identifier = 'mcp_' + readable + '__' + tag
             parameters = deepcopy(schema)
             json.dumps(parameters, allow_nan=False)
         except (TypeError, ValueError, OverflowError, RecursionError):
