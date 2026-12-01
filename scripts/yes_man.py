@@ -113,9 +113,15 @@ class NoRedirect(HTTPRedirectHandler):
 
 def endpoint(config):
     base=config['url'].rstrip('/')
+    if config.get('api_protocol','chat_completions')=='responses':
+        if config['protocol']=='Ollama': raise ValueError('Responses API requires the OpenAI compatible server type.')
+        if base.endswith('/responses'): return base
+        if base.endswith('/chat/completions'): return base[:-len('/chat/completions')]+'/responses'
+        return base+('/responses' if base.endswith('/v1') else '/v1/responses')
     if config['protocol']=='Ollama':
         return base if base.endswith('/api/chat') else base+('/chat' if base.endswith('/api') else '/api/chat')
     if base.endswith('/chat/completions'): return base
+    if base.endswith('/responses'): return base[:-len('/responses')]+'/chat/completions'
     return base+('/chat/completions' if base.endswith('/v1') else '/v1/chat/completions')
 
 
@@ -232,13 +238,17 @@ def prepare_mcp_conversation_continuation(conversation, assistant_message, tool_
             if not isinstance(row,dict): reject('message-not-object')
             role=row.get('role')
             allowed={'role','content'}
-            if role=='assistant': allowed|={'tool_calls','thinking'}
+            if role=='assistant': allowed|={'tool_calls','thinking','_responses_output'}
             elif role=='tool': allowed|=({'tool_name'} if protocol=='Ollama' else {'tool_call_id'})
             elif role not in ('system','user'): reject('unsupported-message-role')
             if set(row)-allowed: reject('unexpected-message-field')
             content=row.get('content')
             if not isinstance(content,str) and not (role=='assistant' and content is None): reject('invalid-message-content-type')
             if 'thinking' in row and not isinstance(row['thinking'],str): reject('invalid-thinking-type')
+            if '_responses_output' in row:
+                rule='responses-output-history'
+                from yes_man_responses import validate_history_output
+                validate_history_output(row['_responses_output'],row.get('tool_calls') or [])
             if role=='tool':
                 key=row.get('tool_name' if protocol=='Ollama' else 'tool_call_id')
                 if not isinstance(key,str) or key not in pending: reject('tool-result-correlation-not-pending')
@@ -657,6 +667,7 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     config=validate(config)
     target=endpoint(config)
     ollama=config['protocol']=='Ollama'
+    responses=config['api_protocol']=='responses'
     outbound_messages=messages
     if not ollama:
         try:
@@ -679,6 +690,7 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
                 elif value is not None and type(value) not in (str,bool,int,float): raise ValueError
             for message in outbound_messages:
                 if not isinstance(message,dict): raise ValueError
+                if not responses: message.pop('_responses_output',None)
                 if message.get('role')!='assistant' or message.get('tool_calls') is None: continue
                 if not isinstance(message['tool_calls'],list): raise ValueError
                 for call in message['tool_calls']:
@@ -704,6 +716,9 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     if mcp_snapshot is not None:
         composed=compose_tool_definitions(payload.get('tools',[]),mcp_snapshot)
         if composed['definitions']: payload['tools']=composed['definitions']
+    if responses:
+        from yes_man_responses import request_payload
+        payload=request_payload(config,outbound_messages,payload.get('tools',[]))
     headers={'Content-Type':'application/json','Accept':'application/json'}
     if config['api_key']: headers['Authorization']='Bearer '+config['api_key']
     request=Request(target,data=json.dumps(payload).encode(),headers=headers,method='POST')
@@ -714,7 +729,11 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
             raw=response.read(4*1024*1024+1)
         if len(raw)>4*1024*1024: raise ValueError('Server reply is too large.')
         data=json.loads(raw)
-        message=data['message'] if ollama else data['choices'][0]['message']
+        if responses:
+            from yes_man_responses import response_message
+            message=response_message(data)
+        else:
+            message=data['message'] if ollama else data['choices'][0]['message']
         if not isinstance(message,dict): raise ValueError('Invalid server reply.')
         return message
     except HTTPError as error:
@@ -838,6 +857,7 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
             assistant={'role':'assistant','content':message.get('content') or '',
                        'tool_calls':[history_call]}
             if 'thinking' in message: assistant['thinking']=message['thinking']
+            if '_responses_output' in message: assistant['_responses_output']=deepcopy(message['_responses_output'])
             # Validate continuation compatibility before any possibly modifying
             # invocation. This denial message is validation-only, never sent.
             probe={'status':'denied','call_index':recognized[0]['call_index'],
@@ -864,7 +884,9 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
         if not enabled or not isinstance(calls,list) or not calls or len(calls)>3 or calls_used+len(calls)>3:
             raise ValueError('Yes Man reached the web-search tool limit. Try a more specific question.')
         if turn==3: break
-        conversation.append({'role':'assistant','content':message.get('content') or '', 'tool_calls':calls})
+        assistant={'role':'assistant','content':message.get('content') or '', 'tool_calls':calls}
+        if '_responses_output' in message: assistant['_responses_output']=deepcopy(message['_responses_output'])
+        conversation.append(assistant)
         for call in calls:
             calls_used+=1
             if not isinstance(call,dict) or not isinstance(call.get('function'),dict): raise ValueError('Invalid tool call from model.')

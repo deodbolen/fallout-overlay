@@ -100,7 +100,7 @@ def configure(nav):
                 editing_profile=yes_man.active_profile()
         elif action=='api_protocol':
             selected=nav.menu('API Protocol',['Chat Completions','Responses API'],
-                              detail='Per-profile preference only. Responses API communication is not implemented yet.')
+                              detail='Responses API uses /v1/responses with the OpenAI compatible server type.')
             if selected in (0,1): config['api_protocol']=('chat_completions','responses')[selected]
 
 
