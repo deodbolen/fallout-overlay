@@ -70,7 +70,7 @@ class ApiProtocolTests(unittest.TestCase):
         nav = Mock()
         nav.message = ''
         nav.text.return_value = 'Responses profile'
-        nav.menu.side_effect = [9, 1, 7, 10]
+        nav.menu.side_effect = [2, 1, 8, 10]
         yes_man_ui.configure(nav)
         self.assertIn('API Protocol: Chat Completions', nav.menu.call_args_list[0].args[1])
         selector = nav.menu.call_args_list[1]
@@ -81,9 +81,37 @@ class ApiProtocolTests(unittest.TestCase):
         nav.menu.side_effect = [10]
         yes_man_ui.configure(nav)
         self.assertIn('API Protocol: Responses API', nav.menu.call_args.args[1])
-        nav.menu.side_effect = [9, 0, 7, 1, 10]
+        nav.menu.side_effect = [2, 0, 9]
         yes_man_ui.configure(nav)
         self.assertEqual(yes_man.settings()['api_protocol'], 'chat_completions')
+
+    def test_save_edits_only_the_named_profile_and_survives_reselection(self):
+        yes_man.save_profile('Qwen', self.legacy)
+        other = dict(self.legacy, model='Other', api_key='other-secret')
+        yes_man.save_profile('Other', other)
+        before = json.loads(self.path.read_text())['profiles']['Other']
+        yes_man.select_profile('Qwen')
+        nav = Mock()
+        nav.message = ''
+        nav.menu.side_effect = [2, 1, 9]
+        yes_man_ui.configure(nav)
+        options = nav.menu.call_args_list[0].args[1]
+        self.assertEqual(options[-3:], ['Save as new profile', 'Save profile: Qwen', 'Cancel'])
+        self.assertEqual(yes_man.active_profile(), 'Qwen')
+        self.assertEqual(json.loads(self.path.read_text())['profiles']['Other'], before)
+        self.assertEqual(yes_man.select_profile('Other')['api_protocol'], 'chat_completions')
+        self.assertEqual(yes_man.select_profile('Qwen')['api_protocol'], 'responses')
+        for key, value in self.legacy.items():
+            self.assertEqual(yes_man.settings()[key], value)
+
+    def test_cancel_does_not_save_profile_edits(self):
+        yes_man.save_profile('Qwen', self.legacy)
+        before = self.path.read_bytes()
+        nav = Mock()
+        nav.message = ''
+        nav.menu.side_effect = [2, 1, 10]
+        yes_man_ui.configure(nav)
+        self.assertEqual(self.path.read_bytes(), before)
 
 
 if __name__ == '__main__':

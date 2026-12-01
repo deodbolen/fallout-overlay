@@ -48,45 +48,57 @@ def secret(nav,label='LLM CONNECTION // API KEY',detail='Enter a replacement key
 
 def configure(nav):
     config=yes_man.settings()
+    editing_profile=yes_man.active_profile()
     while True:
-        choice=nav.menu('SETTINGS // LLM CONNECTIONS'+(' // '+yes_man.active_profile() if yes_man.active_profile() else ''),[
-            'Server type: '+config['protocol'],'Server address: '+config['url'],
-            'Model: '+(config['model'] or '(required)'),
-            'API key: '+('Saved' if config['api_key'] else 'None'), 'Save','Test connection','Verify TLS certificate: '+('On' if config['verify_tls'] else 'Off'),'Save as profile','Select profile',
-            'API Protocol: '+{'chat_completions':'Chat Completions','responses':'Responses API'}.get(config['api_protocol'],'(invalid)'), 'Cancel'],
-            detail=nav.message or 'Use your LLM API address. Localhost refers to the machine running Fallout.')
-        if choice is None or choice==10: return
-        if choice==0:
+        entries=[('select','Select profile'),('server_type','Server type: '+config['protocol']),
+                 ('api_protocol','API Protocol: '+{'chat_completions':'Chat Completions','responses':'Responses API'}.get(config['api_protocol'],'(invalid)')),
+                 ('url','Server address: '+config['url']),('model','Model: '+(config['model'] or '(required)')),
+                 ('api_key','API key: '+('Saved' if config['api_key'] else 'None')),
+                 ('tls','Verify TLS certificate: '+('On' if config['verify_tls'] else 'Off')),
+                 ('test','Test connection'),('save_as','Save as new profile'),
+                 ('save','Save profile: '+editing_profile if editing_profile else 'Save new profile'),('cancel','Cancel')]
+        choice=nav.menu('SETTINGS // LLM CONNECTIONS // '+(editing_profile or 'Unsaved connection'),
+                        [label for _,label in entries],
+                        detail=nav.message or 'Edits apply only to the named profile when saved. Cancel discards unsaved edits.')
+        if choice is None: return
+        action=entries[choice][0]
+        if action=='cancel': return
+        if action=='server_type':
             kind=nav.menu('SERVER TYPE',['OpenAI compatible','Ollama','Cancel'])
             if kind in (0,1):
                 config['protocol']=('OpenAI compatible','Ollama')[kind]
                 if config['url'] in (yes_man.DEFAULT['url'],'http://localhost:11434'):
                     config['url']='http://localhost:11434' if kind==1 else yes_man.DEFAULT['url']
-        elif choice in (1,2,3):
-            field=('url','model','api_key')[choice-1]
-            value=secret(nav) if choice==3 else nav.text('LLM CONNECTION // '+field.upper(),config[field])
+        elif action in ('url','model','api_key'):
+            field=action
+            value=secret(nav) if field=='api_key' else nav.text('LLM CONNECTION // '+field.upper(),config[field])
             if value is not None: config[field]=value
-        elif choice==4:
+        elif action=='save':
             try:
-                if config!=yes_man.settings(): nav.yes_man_messages=[]
-                yes_man.save(config); nav.message='LLM connection saved.'; return
-            except ValueError as error: nav.message=str(error)
-        elif choice==5: test_connection(nav,config)
-        elif choice==6: config['verify_tls']=not config['verify_tls']
-        elif choice==7:
+                name=editing_profile or nav.text('SAVE NEW LLM PROFILE AS')
+                if name is None: continue
+                yes_man.save_profile(name,config,overwrite=bool(editing_profile))
+                nav.yes_man_messages=[]
+                nav.message='Profile saved: '+name.strip()
+                return
+            except (OSError,ValueError) as error: nav.message=str(error)
+        elif action=='test': test_connection(nav,config)
+        elif action=='tls': config['verify_tls']=not config['verify_tls']
+        elif action=='save_as':
             name=nav.text('SAVE LLM PROFILE AS')
             if name is None: continue
             try:
-                overwrite=name.strip() in yes_man.profiles()
-                if overwrite and nav.menu('REPLACE PROFILE // '+name.strip(),['Cancel','Replace'])!=1: continue
-                yes_man.save_profile(name,config,overwrite=overwrite)
+                yes_man.save_profile(name,config)
+                editing_profile=name.strip()
                 nav.yes_man_messages=[]
                 nav.message='Profile saved and selected: '+name.strip()
             except (OSError,ValueError) as error: nav.message=str(error)
-        elif choice==8:
+        elif action=='select':
             selected=select_profile(nav)
-            if selected is not None: config=selected
-        elif choice==9:
+            if selected is not None:
+                config=selected
+                editing_profile=yes_man.active_profile()
+        elif action=='api_protocol':
             selected=nav.menu('API Protocol',['Chat Completions','Responses API'],
                               detail='Per-profile preference only. Responses API communication is not implemented yet.')
             if selected in (0,1): config['api_protocol']=('chat_completions','responses')[selected]
