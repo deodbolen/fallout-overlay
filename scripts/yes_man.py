@@ -743,6 +743,11 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
         if not isinstance(message,dict): raise ValueError('Invalid server reply.')
         return message
     except HTTPError as error:
+        if error.code==504:
+            # A received HTTP status is not our local socket timeout. Do not
+            # echo a gateway body, which may contain reflected request content.
+            error.close()
+            raise ValueError('Gateway returned HTTP 504; its upstream model request timed out.') from None
         try:
             body=error.read(8192).decode('utf-8',errors='replace')
             try:
@@ -755,10 +760,14 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
         finally: error.close()
         raise ValueError('HTTP '+str(error.code)+' at '+target+('. '+detail if detail else '. Check address, server type, model and API key.')) from None
     except URLError as error:
+        if isinstance(error.reason,TimeoutError):
+            raise ValueError('Local LLM request timed out while waiting for the server.') from None
         if isinstance(error.reason,ssl.SSLCertVerificationError):
             raise ValueError('TLS certificate verification failed. Trust the server certificate, or disable Verify TLS certificate for a trusted server (like curl -k).') from None
         raise ValueError('Could not reach '+target+'. Check its address and connection.') from None
-    except (TimeoutError,OSError): raise ValueError('Could not reach the LLM server. Check its address and connection.') from None
+    except TimeoutError:
+        raise ValueError('Local LLM request timed out while waiting for the server.') from None
+    except OSError: raise ValueError('Could not reach the LLM server. Check its address and connection.') from None
     except (KeyError,IndexError,TypeError,json.JSONDecodeError): raise ValueError('Unexpected server response. Check the server type and model.') from None
 
 
@@ -778,6 +787,7 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
     config=validate(config)
     enabled=config['search_enabled']
     sources=[]; page_cache={}
+    search_attempts=0; search_failures=0
     discovered=deepcopy(discovered_by_server) if discovered_by_server is not None else None
     manual=deepcopy(manual_mcp_call)
     if manual is not None:
@@ -789,13 +799,19 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
     if enabled:
         from yes_man_search import TOOL
         def web_search(arguments):
+            nonlocal search_attempts,search_failures
             if not isinstance(arguments,dict) or set(arguments)!={'query'}: raise ValueError('Invalid search arguments.')
             from yes_man_search import search
             if context is not None: context.raise_if_cancelled()
-            result=search(config['search_url'],arguments['query'])
-            for item in result['results']: sources.append(item['url'])
-            from yes_man_sources import retrieve_search_results
-            return retrieve_search_results(result,page_cache)
+            search_attempts+=1
+            try:
+                result=search(config['search_url'],arguments['query'])
+                for item in result['results']: sources.append(item['url'])
+                from yes_man_sources import retrieve_search_results
+                return retrieve_search_results(result,page_cache)
+            except ValueError:
+                search_failures+=1
+                raise
         registry.register('web_search',TOOL,web_search)
     directive=SYSTEM
     if enabled:
@@ -826,7 +842,18 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
             if config['protocol']!='Ollama': call['id']='operator_'+uuid.uuid4().hex
             message={'role':'assistant','content':'The operator explicitly selected this tool invocation.','tool_calls':[call]}
         else:
-            message=_completion(config,conversation,tool_definitions=registry.definitions(),mcp_snapshot=mcp_snapshot)
+            try:
+                message=_completion(config,conversation,tool_definitions=registry.definitions(),mcp_snapshot=mcp_snapshot)
+            except ValueError as error:
+                if context is not None: context.raise_if_cancelled()
+                # Stage and execution counts come only from this reply, never
+                # from model claims. Preserve useful sanitized adapter errors.
+                stage=('Model continuation failed after tool processing.' if calls_used or mcp_used
+                       else 'Initial model request failed before local tool execution.')
+                detail=(' Local web-search operations attempted: '+str(search_attempts)+
+                        '; failed: '+str(search_failures)+'.' if search_attempts
+                        else ' Local web search was not invoked.')
+                raise ValueError(stage+' '+str(error)+detail+' No automatic retry was attempted.') from None
         if context is not None: context.raise_if_cancelled()
         calls=message.get('tool_calls')
         if not calls:
