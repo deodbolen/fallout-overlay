@@ -47,7 +47,7 @@ class DeliveryReportingTests(unittest.TestCase):
             stack.enter_context(patch('yes_man_ui.chat_panel', return_value=(0, 20)))
             stack.enter_context(patch('yes_man_ui.read_key', side_effect=['h', 'i', '\n', '\x1b']))
             stack.enter_context(patch('yes_man_ui.threading.Thread', side_effect=immediate_thread))
-            stack.enter_context(patch('embedded_client.request', return_value={'single_tool_response': True}))
+            stack.enter_context(patch('embedded_client.request', return_value={'single_tool_response': True, 'terminal_approval': True}))
             bridge = stack.enter_context(patch('embedded_client.mcp_tool_response', return_value=deepcopy(outcome)))
             completion = stack.enter_context(patch('yes_man._completion', side_effect=[call, {'content': 'All good.'}]))
             yes_man_ui.chat(nav)

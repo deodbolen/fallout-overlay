@@ -667,17 +667,19 @@ class Host:
                             self.shortcut_context={'section':int(request['section']),'title':str(request.get('title',''))[:160],'context':str(request.get('context',''))[:512]}
                             self.update_power_button()
                             reply({})
-                        elif command=='mcp_capabilities': reply({'single_tool_response':True})
+                        elif command=='mcp_capabilities': reply({'single_tool_response':True,'terminal_approval':True})
                         elif command=='mcp_response_start':
                             from yes_man_request import RequestContext
-                            from yes_man_mcp_approval import ToolApprovalDialog
+                            from yes_man_mcp_approval import TerminalApprovalDialog
                             from yes_man import handle_mcp_tool_response
                             request_id=request.get('request_id')
                             if not isinstance(request_id,str) or len(request_id)!=32 or any(c not in '0123456789abcdef' for c in request_id):
                                 raise ValueError('Invalid MCP request identity.')
                             if self.mcp_request is not None and self.mcp_request['outcome'] is None:
                                 raise ValueError('An MCP request is already pending.')
-                            if self.mcp_dialog is None: self.mcp_dialog=ToolApprovalDialog(self.window)
+                            if request.get('approval_ui')!='terminal':
+                                raise ValueError('Terminal approval support is required.')
+                            if self.mcp_dialog is None: self.mcp_dialog=TerminalApprovalDialog(self.window)
                             state={'id':request_id,'context':RequestContext(),'outcome':None}
                             self.mcp_request=state
                             def completed(outcome):
@@ -690,13 +692,18 @@ class Host:
                                 state['context'].cancel()
                                 completed({'ok':False,'error':'MCP response bridge could not start.'})
                             reply({})
-                        elif command in ('mcp_response_poll','mcp_response_cancel'):
+                        elif command in ('mcp_response_poll','mcp_response_cancel','mcp_response_decide'):
                             state=self.mcp_request
                             if state is None or state['id']!=request.get('request_id'):
                                 raise ValueError('Unknown MCP request identity.')
                             if command=='mcp_response_cancel':
                                 state['context'].cancel(); reply({})
-                            else: reply({'done':state['outcome'] is not None,'outcome':state['outcome']})
+                            elif command=='mcp_response_decide':
+                                accepted=(state['outcome'] is None and self.mcp_dialog is not None and
+                                          self.mcp_dialog.decide(request.get('invocation_id'),request.get('approved')))
+                                reply({'accepted':accepted})
+                            else: reply({'done':state['outcome'] is not None,'outcome':state['outcome'],
+                                         'approval':self.mcp_dialog.proposal() if state['outcome'] is None else None})
                         elif command=='browse_network': reply(self.discovery.browse(request.get('uri','network:///'),request.get('refresh',False)))
                         elif command=='mount_server': self.mount_server(request['uri'],reply)
                         elif command=='yes_man_portrait':

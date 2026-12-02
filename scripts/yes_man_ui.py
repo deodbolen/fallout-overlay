@@ -840,6 +840,45 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
     return offset,visible
 
 
+def terminal_mcp_approval(nav, proposal, context, done):
+    """Main-thread, default-deny prompt; the IPC worker keeps polling independently."""
+    try:
+        from chat_markdown import safe_text
+        lines=['MCP TOOL ACCESS REQUEST','',
+               'Server:     '+safe_text(proposal['server_name']),
+               'Tool:       '+safe_text(proposal['tool_name']),
+               'Permission: Always Ask',
+               'Arguments (credentials redacted; display only):',
+               *[safe_text(line) for line in proposal['arguments'].splitlines()],'',
+               'Authorize this operation? This invocation only.']
+        offset=0; wrapped=[]; last_width=None
+        cursor(False)
+        try: curses.flushinp()  # Typing queued before the prompt is not consent.
+        except curses.error: pass
+        while not done.is_set() and not context.is_cancelled() and not _exit_requested.is_set():
+            height,width=nav.screen.getmaxyx()
+            if width!=last_width:
+                wrapped=[]
+                for line in lines: wrapped.extend(wrap_chat_line(line,max(1,width-2)))
+                last_width=width
+            visible=max(1,height-7)
+            offset=max(0,min(offset,max(0,len(wrapped)-visible)))
+            nav.draw('ROBCO TERMLINK // AUTHORIZATION',wrapped,selected=offset,highlight=False,
+                     detail='[N] DENY   [Y] ALLOW ONCE',footer='ESC: Cancel   Enter: Deny   Default: DENY')
+            try: key=read_key(nav.screen,100)
+            except curses.error: continue
+            if key in ('y','Y'):
+                return not done.is_set() and not context.is_cancelled() and not _exit_requested.is_set()
+            if key in ('n','N','\x1b','\x1d','\n','\r',curses.KEY_ENTER,curses.KEY_BACKSPACE): return False
+            if key in (curses.KEY_UP,curses.KEY_PPAGE): offset=max(0,offset-(visible if key==curses.KEY_PPAGE else 1))
+            if key in (curses.KEY_DOWN,curses.KEY_NPAGE): offset+=visible if key==curses.KEY_NPAGE else 1
+        return False
+    except Exception:
+        return False
+    finally:
+        cursor(True)
+
+
 def chat(nav):
     config=yes_man.settings()
     try: yes_man.validate(config)
@@ -865,12 +904,18 @@ def chat(nav):
     field=TextField()
     task=None; result=[]; errors=[]; done=threading.Event()
     request_context=None
+    approvals=queue.SimpleQueue()
     install_exit_handler()
     native=portrait(True)
     nav.screen.timeout(100); cursor(True)
     try:
         while True:
             if _exit_requested.is_set(): return
+            try: proposal,resolve=approvals.get_nowait()
+            except queue.Empty: pass
+            else:
+                resolve(terminal_mcp_approval(nav,proposal,request_context,done)
+                        if task is not None and not done.is_set() and not request_context.is_cancelled() else False)
             auto=_collect_yes_man_discovery(nav)
             if auto is not None and not auto['context'].is_cancelled():
                 progress=(id(auto),auto['total'],auto['completed'],auto['failed'],auto['done'].is_set())
@@ -965,6 +1010,7 @@ def chat(nav):
                 field.replace('')
                 pending={'role':'user','content':value}; result=[]; errors=[]; done=threading.Event()
                 activity=queue.SimpleQueue()
+                approvals=queue.SimpleQueue()
                 request_context=RequestContext()
                 # Replace a failed pending message only when explicitly retrying it.
                 if messages and messages[-1]['role']=='user': messages.pop()
@@ -975,14 +1021,15 @@ def chat(nav):
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
-                         context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity):
+                         context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals):
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
                         if discovery and os.environ.get('FALLOUT_EMBEDDED_SOCKET'):
                             from embedded_client import request, mcp_tool_response
                             try:
-                                supported=request('mcp_capabilities',timeout=2).get('single_tool_response') is True
+                                support=request('mcp_capabilities',timeout=2)
+                                supported=(support.get('single_tool_response') is True and support.get('terminal_approval') is True)
                             except (OSError,ValueError):
                                 supported=False
                             if supported:
@@ -1001,7 +1048,8 @@ def chat(nav):
                                         name=message['tool_calls'][0]['function']['name']
                                         label=mapping[name]['tool_name']
                                         activity.put({'role':'tool','content':label+': requested. Waiting for approval or execution.'})
-                                        outcome=mcp_tool_response(message,mapping,protocol,context=context)
+                                        outcome=mcp_tool_response(message,mapping,protocol,context=context,
+                                                                  on_approval=lambda proposal,resolve: approvals.put((proposal,resolve)))
                                         try:
                                             if outcome.get('ok') is True:
                                                 payload=json.loads(outcome['tool_message']['content'])
