@@ -14,6 +14,7 @@ import queue
 from copy import deepcopy
 import yes_man
 import yes_man_tool_settings
+import navigator_settings
 from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
@@ -891,6 +892,17 @@ def terminal_mcp_approval(nav, proposal, context, done, *, transcript=None, fiel
         cursor(True)
 
 
+def _refresh_mcp_response_visibility(transcript):
+    """Apply the display preference on entry without removing tool activity."""
+    show=navigator_settings.see_mcp_response()
+    for message in transcript:
+        summary=message.get('_mcp_summary')
+        raw=message.get('_mcp_raw_response')
+        if isinstance(summary,str) and isinstance(raw,str):
+            content=summary+('\n'+raw if show and raw else '')
+            if message['content']!=content: message['content']=content
+
+
 def chat(nav):
     config=yes_man.settings()
     try: yes_man.validate(config)
@@ -905,6 +917,7 @@ def chat(nav):
     elif not isinstance(nav.yes_man_display_messages,ChatTranscript):
         nav.yes_man_display_messages=ChatTranscript(nav.yes_man_display_messages)
     transcript=nav.yes_man_display_messages
+    _refresh_mcp_response_visibility(transcript)
     discovery_progress=None
     activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
@@ -1068,12 +1081,15 @@ def chat(nav):
                                                 payload=json.loads(outcome['tool_message']['content'])
                                                 details=[label+': '+payload['status']]
                                                 if 'error' in payload: details.append(payload['error'])
-                                                tool_result=payload.get('result',{})
+                                                summary='\n'.join(details)
+                                                raw=[]; tool_result=payload.get('result',{})
                                                 for block in tool_result.get('content',[]):
-                                                    details.append(block['text'] if block.get('type')=='text' else '['+str(block.get('type','content'))+' content]')
+                                                    raw.append(block['text'] if block.get('type')=='text' else '['+str(block.get('type','content'))+' content]')
                                                 if 'structuredContent' in tool_result:
-                                                    details.append(json.dumps(tool_result['structuredContent'],ensure_ascii=False,indent=2))
-                                                activity.put({'role':'tool','content':'\n'.join(details)})
+                                                    raw.append(json.dumps(tool_result['structuredContent'],ensure_ascii=False,indent=2))
+                                                raw='\n'.join(raw)
+                                                activity.put({'role':'tool','_mcp_summary':summary,'_mcp_raw_response':raw,
+                                                              'content':summary+('\n'+raw if navigator_settings.see_mcp_response() and raw else '')})
                                             # Failed delivery is reported once
                                             # by reply() through the chat error
                                             # path, preserving its safe detail.

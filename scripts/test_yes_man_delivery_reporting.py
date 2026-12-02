@@ -12,7 +12,7 @@ from yes_man_mcp_runtime import eligible_tools, model_tool_definitions
 
 
 class DeliveryReportingTests(unittest.TestCase):
-    def run_chat(self, outcome):
+    def run_chat(self, outcome, show_response=False):
         config = dict(yes_man.DEFAULT, model='test-model', api_key='test-secret', search_enabled=False)
         server = {'id': 'test-server', 'name': 'Test server', 'transport': 'streamable-http',
                   'url': 'https://mcp.example/mcp', 'enabled': True,
@@ -37,6 +37,7 @@ class DeliveryReportingTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.dict('os.environ', {'FALLOUT_EMBEDDED_SOCKET': '/unused/mock.sock'}))
             stack.enter_context(patch('yes_man.settings', return_value=config))
+            stack.enter_context(patch('navigator_settings.see_mcp_response', return_value=show_response))
             stack.enter_context(patch('mcp_servers.load', return_value={'schema_version': 1, 'servers': [server]}))
             stack.enter_context(patch('yes_man_ui._collect_yes_man_discovery', return_value=None))
             stack.enter_context(patch('yes_man_ui._exit_requested', threading.Event()))
@@ -53,19 +54,41 @@ class DeliveryReportingTests(unittest.TestCase):
             yes_man_ui.chat(nav)
             bridge.assert_called_once()
             completion_calls = completion.call_count
+            if outcome.get('ok') is True:
+                self.assertEqual(completion.call_args.args[1][-1],outcome['tool_message'])
         return nav, completion_calls
 
-    def test_successful_delivery_keeps_tool_result_and_model_answer(self):
+    def test_successful_delivery_hides_raw_result_by_default_and_keeps_answer(self):
         nav, calls = self.run_chat(None)
         self.assertEqual(calls, 2)
         self.assertFalse([row for row in nav.yes_man_display_messages if row['role'] == 'error'])
-        self.assertTrue(any('Health is good.' in row['content'] for row in nav.yes_man_display_messages))
+        self.assertFalse(any('Health is good.' in row['content'] for row in nav.yes_man_display_messages))
         tool_entries = [row for row in nav.yes_man_display_messages if row['role'] == 'tool']
         self.assertEqual(len(tool_entries), 2)
         self.assertIn('requested. Waiting for approval or execution.', tool_entries[0]['content'])
+        self.assertEqual(tool_entries[1]['content'],'health: success')
         self.assertEqual(nav.yes_man_messages[-1], {'role': 'assistant', 'content': 'All good.'})
         self.assertFalse(any(row['role'] == 'notice' and row['content'] == 'Yes Man is thinking…'
                              for row in nav.yes_man_display_messages))
+
+    def test_opt_in_shows_raw_response_without_changing_model_continuation(self):
+        nav,calls=self.run_chat(None,show_response=True)
+        self.assertEqual(calls,2)
+        self.assertTrue(any('Health is good.' in row['content'] for row in nav.yes_man_display_messages))
+        self.assertEqual(nav.yes_man_messages[-1],{'role':'assistant','content':'All good.'})
+
+    def test_raw_error_content_and_structured_data_are_also_opt_in(self):
+        outcome={'ok':True,'tool_message':yes_man.format_mcp_tool_result({
+            'status':'success','invocation_id':'test','call_index':0,
+            'model_tool_name':'mcp_'+'a'*52,'tool_call_id':'call_1',
+            'result':{'isError':True,'content':[{'type':'text','text':'Raw server error detail'}],
+                      'structuredContent':{'raw_detail':42}}},'OpenAI compatible')}
+        for enabled in (False,True):
+            nav,_=self.run_chat(outcome,show_response=enabled)
+            text='\n'.join(row['content'] for row in nav.yes_man_display_messages)
+            self.assertIn('health: error',text)
+            self.assertEqual('Raw server error detail' in text,enabled)
+            self.assertEqual('raw_detail' in text,enabled)
 
     def test_sanitized_delivery_errors_appear_once_with_warning(self):
         for detail in ('MCP result exceeds the navigator bridge limit or could not be returned.',

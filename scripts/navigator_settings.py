@@ -9,6 +9,22 @@ MIN_SCROLLBACK = 10000
 MAX_SCROLLBACK = 100000
 
 
+def see_mcp_response():
+    """Raw tool results are opt-in presentation, independent of model profiles."""
+    try:
+        data=json.loads((config_dir()/'settings.json').read_text())
+        return data.get('see_mcp_response') is True
+    except (OSError,ValueError,TypeError,AttributeError): return False
+
+
+def save_see_mcp_response(enabled):
+    if type(enabled) is not bool: raise ValueError('Choose On or Off for See MCP Response.')
+    path=config_dir()/'settings.json'
+    data=json.loads(path.read_text()) if path.exists() else {}
+    data['see_mcp_response']=enabled
+    atomic_json(path,data)
+
+
 def scrollback_lines():
     try:
         data=json.loads((config_dir()/'settings.json').read_text())

@@ -509,7 +509,8 @@ class Navigator:
                 [('Configure network connections',8)],
                 [('Update',6),('Force Restart Overlay',16)],
                 [('Connection settings',11),('Select LLM profile',15)],
-                [('Web search',12),('MCP Servers',14)],
+                [('Web search',12),('MCP Servers',14),
+                 ('See MCP Response: '+('On' if navigator_settings.see_mcp_response() else 'Off'),17)],
             )
             entries=groups[self.settings_index]
             return 'settings_'+tabs[self.settings_index].lower(),title,[label for label,_ in entries],[action for _,action in entries]
@@ -1044,6 +1045,8 @@ class Navigator:
                 self.sessions.prune()
         elif page.startswith('settings_'):
             index=items[index]
+            if index==17:
+                navigator_settings.save_see_mcp_response(not navigator_settings.see_mcp_response()); return
             if index==16:
                 self.force_restart_overlay(); return
             if index in (11,12,14,15):
