@@ -18,7 +18,7 @@ from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
 from chat_transcript import ChatTranscript
-from chat_markdown import BOLD, ITALIC, CODE, HEADING, STRIKE, LINK, render_message, safe_text
+from chat_markdown import BOLD, ITALIC, CODE, HEADING, STRIKE, LINK, DisplayLine, render_message, safe_text
 
 
 # A separate GUI exit signal avoids relying solely on bytes queued in VTE.
@@ -756,7 +756,8 @@ def _chat_colors(nav):
     return palette
 
 
-def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False,thinking_context=None):
+def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False,thinking_context=None,
+               transient_lines=None):
     screen=nav.screen; height,width=screen.getmaxyx()
     left=int(width*.35) if width>=60 else 1
     right=width-2; top=4; bottom=height-4
@@ -804,6 +805,7 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
     # showing/hiding it cannot copy or rewrap the accumulated transcript.
     thinking_lines=(render_message('notice','Yes Man is thinking…',capacity,wrap_chat_line)
                     if thinking_context is not None and not thinking_context.is_cancelled() else [])
+    if transient_lines is not None: thinking_lines=transient_lines
     offset=max(0,min(offset,max(0,len(lines)+len(thinking_lines)-visible)))
     shown_lines=lines[offset:offset+visible]
     if len(shown_lines)<visible:
@@ -840,8 +842,11 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
     return offset,visible
 
 
-def terminal_mcp_approval(nav, proposal, context, done):
-    """Main-thread, default-deny prompt; the IPC worker keeps polling independently."""
+def terminal_mcp_approval(nav, proposal, context, done, *, transcript=None, field=None,
+                          native=True, chat_offset=10**9):
+    """Transient in-chat prompt; no approval text enters history or model context."""
+    transcript=transcript if transcript is not None else ChatTranscript()
+    field=field if field is not None else TextField()
     try:
         from chat_markdown import safe_text
         lines=['MCP TOOL ACCESS REQUEST','',
@@ -850,21 +855,25 @@ def terminal_mcp_approval(nav, proposal, context, done):
                'Permission: Always Ask',
                'Arguments (credentials redacted; display only):',
                *[safe_text(line) for line in proposal['arguments'].splitlines()],'',
-               'Authorize this operation? This invocation only.']
-        offset=0; wrapped=[]; last_width=None
+               'Authorize this operation? This invocation only.',
+               '[N] DENY   [Y] ALLOW ONCE', 'ESC: Cancel   Enter: Deny   Default: DENY']
+        offset=10**9; wrapped=[]; last_width=None
         cursor(False)
         try: curses.flushinp()  # Typing queued before the prompt is not consent.
         except curses.error: pass
         while not done.is_set() and not context.is_cancelled() and not _exit_requested.is_set():
             height,width=nav.screen.getmaxyx()
             if width!=last_width:
-                wrapped=[]
-                for line in lines: wrapped.extend(wrap_chat_line(line,max(1,width-2)))
+                capacity=max(1,width-2-(int(width*.35) if width>=60 else 1)-3)
+                wrapped=[DisplayLine('AUTHORIZATION','notice',(('AUTHORIZATION',BOLD),),label=True)]
+                for line in lines:
+                    # Proposed arguments are literal display data, not Markdown.
+                    wrapped.extend(DisplayLine(part,'notice',((part,0),))
+                                   for part in wrap_chat_line(line,capacity))
+                wrapped.append(DisplayLine('','notice'))
                 last_width=width
-            visible=max(1,height-7)
-            offset=max(0,min(offset,max(0,len(wrapped)-visible)))
-            nav.draw('ROBCO TERMLINK // AUTHORIZATION',wrapped,selected=offset,highlight=False,
-                     detail='[N] DENY   [Y] ALLOW ONCE',footer='ESC: Cancel   Enter: Deny   Default: DENY')
+            offset,visible=chat_panel(nav,transcript,field,offset,'MCP authorization: Y allows once; N denies.',
+                                      native,transient_lines=wrapped)
             try: key=read_key(nav.screen,100)
             except curses.error: continue
             if key in ('y','Y'):
@@ -876,6 +885,9 @@ def terminal_mcp_approval(nav, proposal, context, done):
     except Exception:
         return False
     finally:
+        # Remove the virtual tail immediately on every exit path, including Y/N.
+        try: chat_panel(nav,transcript,field,chat_offset,'',native)
+        except Exception: pass
         cursor(True)
 
 
@@ -914,7 +926,8 @@ def chat(nav):
             try: proposal,resolve=approvals.get_nowait()
             except queue.Empty: pass
             else:
-                resolve(terminal_mcp_approval(nav,proposal,request_context,done)
+                resolve(terminal_mcp_approval(nav,proposal,request_context,done,transcript=transcript,
+                                             field=field,native=native,chat_offset=offset)
                         if task is not None and not done.is_set() and not request_context.is_cancelled() else False)
             auto=_collect_yes_man_discovery(nav)
             if auto is not None and not auto['context'].is_cancelled():

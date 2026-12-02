@@ -165,22 +165,59 @@ class TerminalApprovalTests(unittest.TestCase):
 
 
 class TerminalPromptTests(unittest.TestCase):
+    def test_inline_prompt_disappears_without_history_or_cache_mutation(self):
+        from chat_transcript import ChatTranscript
+        from test_chat_presentation import Screen
+        from text_entry import TextField
+        for key in ('y','n','\x1b'):
+            with self.subTest(key=key):
+                source=[{'role':'user','content':'Earlier question'},
+                        {'role':'assistant','content':'Earlier answer'}]*100
+                transcript=ChatTranscript(source); before=[dict(row) for row in transcript]
+                cached=transcript.wrapped_lines(73,ui.wrap_chat_line)
+                screen=Screen(width=120)
+                nav=SimpleNamespace(screen=screen,draw=lambda *a,**k:screen.output.clear())
+                field=TextField('Unsent draft')
+                proposal={'server_name':'Server','tool_name':'health','arguments':'{"text":"**literal**"}'}
+                shown=[]
+                def read(*args):
+                    shown.append(''.join(call[2] for call in screen.output))
+                    return key
+                with patch.object(ui,'cursor'),patch.object(ui.curses,'flushinp'), \
+                     patch.object(ui.curses,'has_colors',return_value=False), \
+                     patch.object(ui,'_exit_requested',threading.Event()),patch.object(ui,'read_key',side_effect=read), \
+                     patch('chat_transcript.render_message',side_effect=AssertionError('history rewrapped')):
+                    result=ui.terminal_mcp_approval(nav,proposal,RequestContext(),threading.Event(),
+                                                    transcript=transcript,field=field)
+                self.assertEqual(result,key=='y')
+                self.assertIn('AUTHORIZATION',shown[0])
+                self.assertIn('**literal**',shown[0])
+                self.assertNotIn('AUTHORIZATION',''.join(call[2] for call in screen.output))
+                self.assertEqual([dict(row) for row in transcript],before)
+                self.assertIs(transcript.wrapped_lines(73,ui.wrap_chat_line),cached)
+                self.assertEqual(field.value,'Unsent draft')
+
     def prompt(self, keys, context=None, done=None):
         nav=SimpleNamespace(screen=Mock(),draw=Mock())
         nav.screen.getmaxyx.side_effect=[(30,100),(14,25),(40,120)]*5
         proposal={'server_name':'Server\x1b[31m','tool_name':'health','arguments':'{\n  "value": 1\n}'}
         with patch.object(ui,'cursor'),patch.object(ui.curses,'flushinp'), \
-             patch.object(ui,'_exit_requested',threading.Event()),patch.object(ui,'read_key',side_effect=keys):
+             patch.object(ui,'_exit_requested',threading.Event()),patch.object(ui,'read_key',side_effect=keys), \
+             patch.object(ui,'chat_panel',return_value=(0,10)) as panel:
             result=ui.terminal_mcp_approval(nav,proposal,context or RequestContext(),done or threading.Event())
+        nav.panel=panel
         return result,nav
 
     def test_explicit_y_only_and_resize(self):
         result,nav=self.prompt([ui.curses.KEY_RESIZE,ui.curses.KEY_DOWN,'Y'])
         self.assertTrue(result)
-        self.assertEqual(nav.draw.call_count,3)
-        for call in nav.draw.call_args_list:
-            self.assertNotIn('\x1b',''.join(call.args[1]))
-            self.assertIn('Default: DENY',call.kwargs['footer'])
+        self.assertEqual(nav.panel.call_count,4)
+        for call in nav.panel.call_args_list[:-1]:
+            text=''.join(call.kwargs['transient_lines'])
+            self.assertNotIn('\x1b',text)
+            self.assertIn('Default: DENY',text)
+        self.assertNotIn('transient_lines',nav.panel.call_args.kwargs)
+        nav.draw.assert_not_called()
         for key in ('n','N','\x1b','\x1d','\n','\r',ui.curses.KEY_ENTER):
             self.assertFalse(self.prompt([key])[0])
 
@@ -303,7 +340,11 @@ class ChatApprovalIntegrationTests(unittest.TestCase):
                     stack.enter_context(patch.object(ui,'cursor'))
                     stack.enter_context(patch.object(ui.curses,'mousemask',return_value=(0,0)))
                     stack.enter_context(patch.object(ui.curses,'flushinp'))
-                    panel=stack.enter_context(patch.object(ui,'chat_panel',return_value=(0,10)))
+                    def panel_draw(*args,**kwargs):
+                        if kwargs.get('transient_lines') is not None:
+                            threads.append(threading.get_ident()); showing.set()
+                        return (0,10)
+                    panel=stack.enter_context(patch.object(ui,'chat_panel',side_effect=panel_draw))
                     stack.enter_context(patch.object(ui,'read_key',side_effect=read))
                     stack.enter_context(patch('embedded_client.request',return_value={'single_tool_response':True,'terminal_approval':True}))
                     stack.enter_context(patch('embedded_client.mcp_tool_response',side_effect=bridge))
