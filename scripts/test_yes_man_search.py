@@ -61,7 +61,7 @@ class SearchTests(unittest.TestCase):
 
     def test_failures_and_repeated_calls_are_bounded(self):
         call={'id':'x','function':{'name':'web_search','arguments':'{"query":"test"}'}}
-        with patch('yes_man._completion',return_value={'tool_calls':[call]}) as complete, \
+        with patch('yes_man._completion',side_effect=[{'tool_calls':[dict(call,id='call-'+str(i))]} for i in range(4)]) as complete, \
              patch('yes_man_search.search',side_effect=ValueError('Search offline')) as searching:
             with self.assertRaisesRegex(ValueError,'limit'): yes_man.reply(self.config(),[])
             self.assertEqual(searching.call_count,3)
