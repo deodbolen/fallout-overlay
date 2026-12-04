@@ -778,9 +778,10 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
     discovered_by_server optionally supplies trusted, previously discovered MCP
     metadata keyed by saved server ID. Missing data preserves legacy behavior.
     Nonempty eligible MCP definitions require an explicitly supplied trusted
-    desktop response handler. The caller runs this synchronous loop on a worker;
-    the desktop handler delegates approval/execution to the asynchronous GTK
-    coordinator. One MCP invocation per reply is supported, without retries.
+    response handler. The caller runs this synchronous loop on a worker; the
+    handler delegates authorization/execution to the existing coordinator.
+    One MCP invocation per model response is supported, without retries; the
+    four-request loop bounds sequential tool calls and reserves continuation.
     manual_mcp_call optionally binds an operator-selected server_id, exact
     tool_name, and arguments; eligibility is resolved fresh before invocation.
     """
@@ -831,7 +832,7 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
                 'Answer using the evidence already collected. If it is insufficient, explicitly state '
                 'that limitation; do not invent facts or imply missing evidence was verified.'}
         mcp_snapshot=None
-        if discovered is not None and not mcp_used:
+        if discovered is not None:
             from yes_man_mcp_runtime import prepare_conversation_mcp_tools
             # Rebuild from current saved permissions for this exact completion;
             # retain its mapping separately from model-visible definitions.
@@ -886,7 +887,7 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
                     raise ValueError('Model requested an outdated MCP alias. Rediscover tools and submit a new invocation. No tool was executed.')
                 raise ValueError('Model requested an unavailable tool. No tool was executed.')
         if recognized:
-            if len(calls)!=1 or len(recognized)!=1 or mcp_used or not callable(mcp_response_handler):
+            if len(calls)!=1 or len(recognized)!=1 or not callable(mcp_response_handler):
                 raise ValueError('Only one MCP call without other tool calls is supported. No tool was executed.')
             if turn==3: raise ValueError('No model continuation remains; MCP tool was not executed.')
             if message.get('role','assistant')!='assistant': raise ValueError('Invalid assistant tool-call message.')
