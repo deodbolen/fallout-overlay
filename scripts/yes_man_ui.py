@@ -1051,13 +1051,17 @@ def chat(nav):
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
-                        if discovery and os.environ.get('FALLOUT_EMBEDDED_SOCKET'):
-                            from embedded_client import request, mcp_tool_response
-                            try:
-                                support=request('mcp_capabilities',timeout=2)
-                                supported=(support.get('single_tool_response') is True and support.get('terminal_approval') is True)
-                            except (OSError,ValueError):
-                                supported=False
+                        if discovery:
+                            supported=True
+                            if os.environ.get('FALLOUT_EMBEDDED_SOCKET'):
+                                from embedded_client import request, mcp_tool_response
+                                try:
+                                    support=request('mcp_capabilities',timeout=2)
+                                    supported=(support.get('single_tool_response') is True and support.get('terminal_approval') is True)
+                                except (OSError,ValueError):
+                                    supported=False
+                            else:
+                                from yes_man_mcp_terminal import mcp_tool_response
                             if supported:
                                 from mcp_servers import load, validate_server
                                 try:
@@ -1101,7 +1105,7 @@ def chat(nav):
                                                   'mcp_response_handler':report_tool}
                         context.raise_if_cancelled()
                         if manual is not None:
-                            if not capabilities: raise ValueError('Manual tools require the supported desktop MCP bridge. No tool was executed.')
+                            if not capabilities: raise ValueError('Manual tools require a supported MCP response handler. No tool was executed.')
                             capabilities['manual_mcp_call']=manual
                         response=yes_man.reply(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()

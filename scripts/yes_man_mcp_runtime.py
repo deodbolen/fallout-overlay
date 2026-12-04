@@ -97,22 +97,28 @@ def stage_mcp_tool_definitions(model_records, registry):
 
 
 def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
-                                context, on_complete):
+                                context, on_complete, *, schedule=None, request_approval=None):
     """Coordinate one trusted invocation asynchronously; return its fresh ID.
 
     on_complete(outcome) runs once on the GTK main loop. Outcomes contain
     invocation_id and status (success, denied, cancelled, error), plus result
     on success or a fixed error message on error. The caller owns context;
     cancellation cannot interrupt an already-blocking transport operation.
+    Trusted terminal callers may supply a callback scheduler and approval UI
+    adapter; defaults preserve the GTK path. Neither is model-supplied data.
     """
     import threading
     import uuid
-    from gi.repository import GLib
     from yes_man_request import RequestContext, RequestCancelled
     from yes_man_mcp_authorization import InvocationApproval, _arguments_snapshot
-    from yes_man_mcp_approval import request_invocation_approval
+    if schedule is None:
+        from gi.repository import GLib
+        schedule=GLib.idle_add
+    if request_approval is None:
+        from yes_man_mcp_approval import request_invocation_approval
+        request_approval=request_invocation_approval
 
-    if not callable(on_complete):
+    if not all(callable(callback) for callback in (on_complete,schedule,request_approval)):
         raise ValueError('Invocation completion callback must be callable.')
     invocation_id = uuid.uuid4().hex
     request_context = context if context is not None else RequestContext()
@@ -137,7 +143,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                 outcome['error'] = 'MCP invocation could not be completed or authorized.'
             on_complete(outcome)
             return False
-        GLib.idle_add(deliver)
+        schedule(deliver)
 
     try:
         # Copy before handing control to workers or an asynchronous dialog.
@@ -210,7 +216,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                     approval.cancel()
                     complete('error')
 
-            request_invocation_approval(dialog, approval,
+            request_approval(dialog, approval,
                                         display_name=authorization['tool_name'],
                                         server_name=server['name'], on_complete=resolved,
                                         context=request_context)
