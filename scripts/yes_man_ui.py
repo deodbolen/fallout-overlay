@@ -766,7 +766,7 @@ def _chat_colors(nav):
 def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focus=False,thinking_context=None,
                transient_lines=None):
     screen=nav.screen; height,width=screen.getmaxyx()
-    left=int(width*.35) if width>=60 else 1
+    left=int(width*(.35 if native else .45)) if width>=60 else 1
     right=width-2; top=4; bottom=height-4
     capacity=max(1,right-left-3); visible=max(1,bottom-top-5)
     nav.draw('YES MAN // CHAT',[],detail=status,refresh=False)
@@ -792,22 +792,16 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
     put(bottom-2,left+2,'[+ Tool]',curses.A_REVERSE if tool_focus else curses.A_BOLD)
     nav.yes_man_tool_button=(bottom-2,left+2,left+10)
     put(bottom-2,left+12,('TOOL: '+tool_label if tool_label else 'MESSAGE')[:max(0,right-left-13)],curses.A_BOLD)
-    if not native and left>4:
-        # Terminal cells are roughly twice as tall as wide: 2.7 columns per
-        # row makes a modest landscape panel, independently of the upright face.
-        panel_h=min(max(0,bottom-top-3),max(0,int((left-4)/2.7)))
-        panel_w=min(left-4,round(panel_h*2.7))
-        if panel_w>=6 and panel_h>=4:
-            panel_left=(left-panel_w)//2
-            panel_top=top+(bottom-top+1-panel_h)//2
-            for row in range(panel_top,panel_top+panel_h):
-                put(row,panel_left,' '*panel_w,base=palette['portrait'])
-            artwork=fit_cli_portrait(panel_w-4,panel_h-2)
-            art_width=max((cells(line) for line in artwork),default=0)
-            art_left=panel_left+(panel_w-art_width)//2
-            art_top=panel_top+(panel_h-len(artwork))//2
-            for row,line in enumerate(artwork,art_top):
-                put(row,art_left,line,base=palette['portrait'])
+    if not native and left>6:
+        artwork=fit_cli_portrait(left-6,max(1,height-8))
+        art_width=max((cells(line) for line in artwork),default=0)
+        panel_w=art_width+2; panel_h=len(artwork)+2
+        panel_left=max(2,(left-panel_w)//2)
+        panel_top=3+max(0,(height-6-panel_h)//2)
+        for row in range(panel_top,panel_top+panel_h):
+            put(row,panel_left,' '*panel_w,base=palette['portrait'])
+        for row,line in enumerate(artwork,panel_top+1):
+            put(row,panel_left+1,line,base=palette['portrait'])
     if isinstance(messages,ChatTranscript):
         layout=messages
     else:
@@ -881,7 +875,7 @@ def terminal_mcp_approval(nav, proposal, context, done, *, transcript=None, fiel
         while not done.is_set() and not context.is_cancelled() and not _exit_requested.is_set():
             height,width=nav.screen.getmaxyx()
             if width!=last_width:
-                capacity=max(1,width-2-(int(width*.35) if width>=60 else 1)-3)
+                capacity=max(1,width-2-(int(width*(.35 if native else .45)) if width>=60 else 1)-3)
                 wrapped=[DisplayLine('AUTHORIZATION','notice',(('AUTHORIZATION',BOLD),),label=True)]
                 for line in lines:
                     # Proposed arguments are literal display data, not Markdown.
