@@ -13,12 +13,12 @@ class _Message(dict):
 
     def __setitem__(self, key, value):
         super().__setitem__(key, value)
-        if key in ('role', 'content'):
+        if key in ('role', 'content', '_hidden'):
             self._changed(self._index)
 
     def __delitem__(self, key):
         super().__delitem__(key)
-        if key in ('role', 'content'):
+        if key in ('role', 'content', '_hidden'):
             self._changed(self._index)
 
     def update(self, *args, **kwargs):
@@ -39,7 +39,7 @@ class _Message(dict):
 
     def popitem(self):
         key, value = super().popitem()
-        if key in ('role', 'content'):
+        if key in ('role', 'content', '_hidden'):
             self._changed(self._index)
         return key, value
 
@@ -52,9 +52,9 @@ class _Message(dict):
         return self
 
     def wrapped(self, width, wrap):
-        key = (self['role'], self['content'], width)
+        key = (self['role'], self['content'], width, self.get('_hidden') is True)
         if key != self._layout_key:
-            lines = render_message(self['role'], self['content'], width, wrap)
+            lines = [] if self.get('_hidden') is True else render_message(self['role'], self['content'], width, wrap)
             self._lines = tuple(lines)
             self._layout_key = key
         return self._lines

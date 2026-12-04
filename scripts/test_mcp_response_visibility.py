@@ -57,5 +57,25 @@ class ResponseVisibilityTests(unittest.TestCase):
             self.assertEqual('Raw result' in transcript.wrapped_lines(40,ui.wrap_chat_line),enabled)
             self.assertEqual(transcript[1]['content'],'Actual answer')
 
+    def test_routine_activity_has_no_display_lines_but_errors_and_chat_remain(self):
+        transcript=ChatTranscript([
+            {'role':'user','content':'Actual question'},
+            {'role':'tool','content':'inspect: requested. Waiting for approval or execution.','_mcp_status':'requested'},
+            {'role':'tool','content':'inspect: success','_mcp_status':'success'},
+            {'role':'tool','content':'modify: denied','_mcp_status':'denied'},
+            {'role':'tool','content':'inspect: error','_mcp_status':'error'},
+            {'role':'assistant','content':'Actual answer'}])
+        for enabled in (False,True,False):
+            with patch.object(settings,'see_mcp_response',return_value=enabled):
+                ui._refresh_mcp_response_visibility(transcript)
+            lines=transcript.wrapped_lines(80,ui.wrap_chat_line)
+            self.assertEqual(any('requested' in line for line in lines),enabled)
+            self.assertEqual('inspect: success' in lines,enabled)
+            for content in ('Actual question','modify: denied','inspect: error','Actual answer'):
+                self.assertIn(content,lines)
+            with patch('chat_transcript.render_message',side_effect=AssertionError('cached redraw reparsed')):
+                for _ in range(10): self.assertIs(transcript.wrapped_lines(80,ui.wrap_chat_line),lines)
+        self.assertEqual(len(transcript),6)
+
 
 if __name__=='__main__': unittest.main()

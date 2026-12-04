@@ -67,6 +67,7 @@ class DeliveryReportingTests(unittest.TestCase):
         self.assertEqual(len(tool_entries), 2)
         self.assertIn('requested. Waiting for approval or execution.', tool_entries[0]['content'])
         self.assertEqual(tool_entries[1]['content'],'health: success')
+        self.assertTrue(all(row['_hidden'] for row in tool_entries))
         self.assertEqual(nav.yes_man_messages[-1], {'role': 'assistant', 'content': 'All good.'})
         self.assertFalse(any(row['role'] == 'notice' and row['content'] == 'Yes Man is thinking…'
                              for row in nav.yes_man_display_messages))
@@ -75,6 +76,7 @@ class DeliveryReportingTests(unittest.TestCase):
         nav,calls=self.run_chat(None,show_response=True)
         self.assertEqual(calls,2)
         self.assertTrue(any('Health is good.' in row['content'] for row in nav.yes_man_display_messages))
+        self.assertFalse(any(row.get('_hidden') for row in nav.yes_man_display_messages))
         self.assertEqual(nav.yes_man_messages[-1],{'role':'assistant','content':'All good.'})
 
     def test_raw_error_content_and_structured_data_are_also_opt_in(self):
@@ -89,6 +91,8 @@ class DeliveryReportingTests(unittest.TestCase):
             self.assertIn('health: error',text)
             self.assertEqual('Raw server error detail' in text,enabled)
             self.assertEqual('raw_detail' in text,enabled)
+            failure=next(row for row in nav.yes_man_display_messages if row.get('_mcp_status')=='error')
+            self.assertFalse(failure['_hidden'])
 
     def test_sanitized_delivery_errors_appear_once_with_warning(self):
         for detail in ('MCP result exceeds the navigator bridge limit or could not be returned.',

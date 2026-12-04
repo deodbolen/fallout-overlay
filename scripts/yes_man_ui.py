@@ -893,11 +893,16 @@ def terminal_mcp_approval(nav, proposal, context, done, *, transcript=None, fiel
 
 
 def _refresh_mcp_response_visibility(transcript):
-    """Apply the display preference on entry without removing tool activity."""
+    """Hide routine MCP activity by default, retaining errors and stored data."""
     show=navigator_settings.see_mcp_response()
     for message in transcript:
         summary=message.get('_mcp_summary')
         raw=message.get('_mcp_raw_response')
+        if message.get('role')=='tool':
+            status=message.get('_mcp_status')
+            if status is None and isinstance(summary,str): status=summary.splitlines()[0].rsplit(': ',1)[-1]
+            hidden=not show and status not in ('error','denied','cancelled')
+            if message.get('_hidden') is not hidden: message['_hidden']=hidden
         if isinstance(summary,str) and isinstance(raw,str):
             content=summary+('\n'+raw if show and raw else '')
             if message['content']!=content: message['content']=content
@@ -955,7 +960,8 @@ def chat(nav):
                 try: event=activity.get_nowait()
                 except queue.Empty: break
                 if request_context is not None and not request_context.is_cancelled():
-                    transcript.append(event); offset=10**9
+                    transcript.append(event)
+                    if not event.get('_hidden'): offset=10**9
             discovery_status=''
             if auto is not None and not auto['context'].is_cancelled():
                 if not auto['done'].is_set(): discovery_status='   MCP discovering: '+str(auto['completed'])+'/'+str(auto['total'])
@@ -975,7 +981,8 @@ def chat(nav):
                     try: event=activity.get_nowait()
                     except queue.Empty: break
                     if not request_context.is_cancelled():
-                        transcript.append(event); offset=10**9
+                        transcript.append(event)
+                        if not event.get('_hidden'): offset=10**9
                 task=None
                 if request_context.is_cancelled():
                     status=normal_status
@@ -1077,7 +1084,9 @@ def chat(nav):
                                     def report_tool(message,mapping,protocol,context=None):
                                         name=message['tool_calls'][0]['function']['name']
                                         label=mapping[name]['tool_name']
-                                        activity.put({'role':'tool','content':label+': requested. Waiting for approval or execution.'})
+                                        activity.put({'role':'tool','_mcp_status':'requested',
+                                                      '_hidden':not navigator_settings.see_mcp_response(),
+                                                      'content':label+': requested. Waiting for approval or execution.'})
                                         outcome=mcp_tool_response(message,mapping,protocol,context=context,
                                                                   on_approval=lambda proposal,resolve: approvals.put((proposal,resolve)))
                                         try:
@@ -1093,6 +1102,8 @@ def chat(nav):
                                                     raw.append(json.dumps(tool_result['structuredContent'],ensure_ascii=False,indent=2))
                                                 raw='\n'.join(raw)
                                                 activity.put({'role':'tool','_mcp_summary':summary,'_mcp_raw_response':raw,
+                                                              '_mcp_status':payload['status'],
+                                                              '_hidden':not navigator_settings.see_mcp_response() and payload['status']=='success',
                                                               'content':summary+('\n'+raw if navigator_settings.see_mcp_response() and raw else '')})
                                             # Failed delivery is reported once
                                             # by reply() through the chat error
