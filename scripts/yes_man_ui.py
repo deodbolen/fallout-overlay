@@ -715,7 +715,7 @@ def pick_chat_tool(nav):
 
 
 def _chat_colors(nav):
-    """Reserve chat pairs 2–7; pair 1 remains the navigator's terminal green."""
+    """Reserve chat pairs 2–8; pair 1 remains the navigator's terminal green."""
     colored=curses.has_colors()
     colors=getattr(curses,'COLORS',0); pairs=getattr(curses,'COLOR_PAIRS',0)
     changeable=colored and curses.can_change_color()
@@ -730,7 +730,8 @@ def _chat_colors(nav):
              'notice':base,'notice_label':base|curses.A_BOLD,
              'tool':base,'tool_label':base|curses.A_BOLD,
              'error':base|curses.A_BOLD,'error_label':base|curses.A_BOLD|curses.A_REVERSE,
-             'italic':getattr(curses,'A_ITALIC',0) if italic else curses.A_UNDERLINE}
+             'italic':getattr(curses,'A_ITALIC',0) if italic else curses.A_UNDERLINE,
+             'portrait':base|curses.A_REVERSE}
     try:
         if colored and pairs>=8:
             background=-1
@@ -752,6 +753,11 @@ def _chat_colors(nav):
                            notice_label=curses.color_pair(5)|curses.A_BOLD,notice=curses.color_pair(6),
                            tool_label=curses.color_pair(5)|curses.A_BOLD,tool=curses.color_pair(6),
                            error_label=curses.color_pair(7)|curses.A_BOLD,error=curses.color_pair(7)|curses.A_BOLD)
+    except curses.error: pass
+    try:
+        if colored and pairs>8:
+            curses.init_pair(8,curses.COLOR_BLACK,curses.COLOR_GREEN)
+            palette['portrait']=curses.color_pair(8)
     except curses.error: pass
     nav.yes_man_chat_colors=palette
     return palette
@@ -792,7 +798,7 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
         art_left=max(1,(left-art_width)//2)
         art_top=top+max(0,(bottom-top-len(artwork))//2)
         for row,line in enumerate(artwork,art_top):
-            put(row,art_left,line+' '*max(0,art_width-cells(line)),curses.A_REVERSE)
+            put(row,art_left,line+' '*max(0,art_width-cells(line)),base=palette['portrait'])
     if isinstance(messages,ChatTranscript):
         layout=messages
     else:

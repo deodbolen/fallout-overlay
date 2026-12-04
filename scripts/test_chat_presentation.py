@@ -127,7 +127,8 @@ class SpeakerPresentationTests(unittest.TestCase):
             self.assertNotEqual(palette['error'], palette['tool'])
             self.assertIs(ui._chat_colors(nav), palette)
             self.assertEqual(color.call_count, 6)
-            self.assertEqual(pair.call_count, 6)
+            self.assertEqual(pair.call_count, 7)
+            pair.assert_called_with(8,ui.curses.COLOR_BLACK,ui.curses.COLOR_GREEN)
 
     def test_limited_color_and_monochrome_fallbacks(self):
         for colors, pairs, enabled in ((8, 8, True), (0, 0, False)):
