@@ -791,7 +791,8 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
         art_width=max((cells(line) for line in artwork),default=0)
         art_left=max(1,(left-art_width)//2)
         art_top=top+max(0,(bottom-top-len(artwork))//2)
-        for row,line in enumerate(artwork,art_top): put(row,art_left,line)
+        for row,line in enumerate(artwork,art_top):
+            put(row,art_left,line+' '*max(0,art_width-cells(line)),curses.A_REVERSE)
     if isinstance(messages,ChatTranscript):
         layout=messages
     else:
