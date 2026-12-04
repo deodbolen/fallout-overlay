@@ -55,8 +55,18 @@ def copy_view(screen,text,label='Terminal session'):
     label=''.join(char for char in label if char.isprintable())
     text=plain_text(text)
     curses.def_prog_mode()
-    curses.endwin()
+    previous_mouse=None
+    try: previous_mouse=curses.mousemask(0)[1]
+    except curses.error: pass
     try:
+        curses.endwin()
+        # endwin() does not reliably clear all terminal mouse modes (notably
+        # SGR/drag tracking inherited from a previous TUI). Canonical input()
+        # would echo those packets as ^[[<... instead of selecting text.
+        write_all(b''.join(b'\x1b[?'+str(mode).encode()+b'l'
+                           for mode in (9,1000,1001,1002,1003,1005,1006,1015,1016)))
+        try: curses.flushinp()
+        except curses.error: pass
         write_all(('\nCOPY VIEW — '+label+'\n'
                    'Use your terminal’s normal scrolling and mouse selection.\n'
                    'Copy the text between BEGIN and END, then press Enter to return.\n'
@@ -67,6 +77,9 @@ def copy_view(screen,text,label='Terminal session'):
         except (EOFError,KeyboardInterrupt):pass
     finally:
         curses.reset_prog_mode()
+        if previous_mouse is not None:
+            try: curses.mousemask(previous_mouse)
+            except curses.error: pass
         screen.clear();screen.refresh()
 
 

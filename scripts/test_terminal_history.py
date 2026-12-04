@@ -137,7 +137,9 @@ class PlainExportTests(unittest.TestCase):
         output=b''.join(packets).decode()
         payload=output.split('----- BEGIN SESSION TEXT -----\n',1)[1].split('----- END SESSION TEXT -----',1)[0]
         self.assertEqual(payload,source)
-        self.assertNotIn('\x1b',output)
+        self.assertNotIn('\x1b',payload)
+        for mode in (9,1000,1001,1002,1003,1005,1006,1015,1016):
+            self.assertIn('\x1b[?'+str(mode)+'l',output.split('COPY VIEW',1)[0])
         restore.assert_called_once();screen.clear.assert_called_once();screen.refresh.assert_called_once()
 
     def test_copy_view_restores_tui_on_error(self):
@@ -147,6 +149,43 @@ class PlainExportTests(unittest.TestCase):
              patch('terminal_text.write_all',side_effect=OSError('write failed')):
             with self.assertRaises(OSError):copy_view(screen,'text')
         restore.assert_called_once();screen.refresh.assert_called_once()
+
+    def test_copy_view_disables_mouse_before_input_and_restores_previous_mask(self):
+        events=[]; screen=Mock()
+        def write(data): events.append(('write',data))
+        def mouse(mask): events.append(('mouse',mask)); return (mask,123)
+        def read(prompt):
+            events.append(('input',prompt))
+            self.assertIn(('mouse',0),events)
+            self.assertIn(('flush',None),events)
+            return ''
+        with patch('terminal_text.curses.def_prog_mode'), \
+             patch('terminal_text.curses.endwin',side_effect=lambda:events.append(('endwin',None))), \
+             patch('terminal_text.curses.reset_prog_mode',side_effect=lambda:events.append(('restore',None))), \
+             patch('terminal_text.curses.mousemask',side_effect=mouse), \
+             patch('terminal_text.curses.flushinp',side_effect=lambda:events.append(('flush',None))), \
+             patch('terminal_text.write_all',side_effect=write),patch('builtins.input',side_effect=read):
+            copy_view(screen,'literal **text** 日本語')
+        self.assertLess(events.index(('mouse',0)),events.index(('endwin',None)))
+        reset=next(data for kind,data in events if kind=='write')
+        self.assertIn(b'\x1b[?1006l',reset)
+        self.assertIn(b'\x1b[?1002l',reset)
+        self.assertLess(events.index(('restore',None)),events.index(('mouse',123)))
+        screen.refresh.assert_called_once()
+
+    def test_copy_view_restores_mouse_on_write_error_and_dismissal(self):
+        for failure in (OSError('write failed'),EOFError(),KeyboardInterrupt()):
+            mouse=Mock(return_value=(0,123)); screen=Mock()
+            with patch('terminal_text.curses.def_prog_mode'),patch('terminal_text.curses.endwin'), \
+                 patch('terminal_text.curses.reset_prog_mode'),patch('terminal_text.curses.mousemask',mouse), \
+                 patch('terminal_text.curses.flushinp'),patch('terminal_text.write_all') as write, \
+                 patch('builtins.input',side_effect=failure):
+                if isinstance(failure,OSError):
+                    write.side_effect=failure
+                    with self.assertRaises(OSError): copy_view(screen,'text')
+                else: copy_view(screen,'text')
+            self.assertEqual([call.args[0] for call in mouse.call_args_list],[0,123])
+            screen.refresh.assert_called_once()
     def test_file_is_literal_utf8_private_and_never_overwrites(self):
         source='**bold** http://x <a> &amp; 漢字 👩\u200d💻 e\u0301\n'
         with tempfile.TemporaryDirectory() as folder:
