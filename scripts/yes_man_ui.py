@@ -793,12 +793,21 @@ def chat_panel(nav,messages,field,offset,status,native,tool_label=None,tool_focu
     nav.yes_man_tool_button=(bottom-2,left+2,left+10)
     put(bottom-2,left+12,('TOOL: '+tool_label if tool_label else 'MESSAGE')[:max(0,right-left-13)],curses.A_BOLD)
     if not native and left>4:
-        artwork=fit_cli_portrait(left-4,max(1,bottom-top-2))
-        art_width=max((cells(line) for line in artwork),default=0)
-        art_left=max(1,(left-art_width)//2)
-        art_top=top+max(0,(bottom-top-len(artwork))//2)
-        for row,line in enumerate(artwork,art_top):
-            put(row,art_left,line+' '*max(0,art_width-cells(line)),base=palette['portrait'])
+        # Terminal cells are roughly twice as tall as wide: 2.7 columns per
+        # row makes a modest landscape panel, independently of the upright face.
+        panel_h=min(max(0,bottom-top-3),max(0,int((left-4)/2.7)))
+        panel_w=min(left-4,round(panel_h*2.7))
+        if panel_w>=6 and panel_h>=4:
+            panel_left=(left-panel_w)//2
+            panel_top=top+(bottom-top+1-panel_h)//2
+            for row in range(panel_top,panel_top+panel_h):
+                put(row,panel_left,' '*panel_w,base=palette['portrait'])
+            artwork=fit_cli_portrait(panel_w-4,panel_h-2)
+            art_width=max((cells(line) for line in artwork),default=0)
+            art_left=panel_left+(panel_w-art_width)//2
+            art_top=panel_top+(panel_h-len(artwork))//2
+            for row,line in enumerate(artwork,art_top):
+                put(row,art_left,line,base=palette['portrait'])
     if isinstance(messages,ChatTranscript):
         layout=messages
     else:
