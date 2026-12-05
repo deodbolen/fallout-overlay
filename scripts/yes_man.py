@@ -784,6 +784,36 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     except (KeyError,IndexError,TypeError,json.JSONDecodeError): raise ValueError('Unexpected server response. Check the server type and model.') from None
 
 
+def _unavailable_tool_diagnostic(requested, definitions, mcp_snapshot, api_key):
+    """Rejection-only identity diagnostics; never include arguments or config."""
+    import re
+    try:
+        staged=mcp_snapshot['definitions'] if mcp_snapshot is not None else []
+        mapping=mcp_snapshot['tool_mapping'] if mcp_snapshot is not None else {}
+        advertised={definition['function']['name'] for definition in definitions+staged}
+        alternatives=sorted(alias for alias,binding in mapping.items()
+                            if binding['tool_name']==requested and alias!=requested and alias in advertised)
+
+        def safe_name(name):
+            # An arbitrary model string may contain reflected credentials or
+            # terminal controls. Display only bounded identifier-shaped names.
+            if (api_key and api_key in name) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',name):
+                return '[redacted non-displayable identifier]'
+            if re.search(r'(?i)(?:bearer|authorization|token|api[_-]?key|secret|credential|password|cookie|^sk[-_])',name):
+                return '[redacted credential-like identifier]'
+            return name
+
+        return ' Tool diagnostic: '+json.dumps({
+            'requested_function':safe_name(requested),
+            'advertised_function_count':len(advertised),
+            'exact_advertised_match':requested in advertised,
+            'mcp_name_has_different_advertised_identifier':bool(alternatives),
+            'different_advertised_identifiers':[safe_name(name) for name in alternatives[:16]],
+            'different_advertised_identifier_count':len(alternatives)},ensure_ascii=True)
+    except Exception:
+        return ' Tool identity diagnostic unavailable; no request details displayed.'
+
+
 def reply(config,messages,context:RequestContext=None,*,discovered_by_server=None,
           mcp_response_handler=None,manual_mcp_call=None):
     """Generate a reply, checking optional cancellation between operations.
@@ -903,7 +933,8 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
                     raise ValueError('MCP tool budget exhausted (8 calls per reply). This batch was not executed.')
                 if re.fullmatch(LEGACY_MCP_TOOL_ALIAS_PATTERN,call['function']['name']):
                     raise ValueError('Model requested an outdated MCP alias. Rediscover tools and submit a new invocation. No tool was executed.')
-                raise ValueError('Model requested an unavailable tool. No tool was executed.')
+                raise ValueError('Model requested an unavailable tool. No tool was executed.'+
+                                 _unavailable_tool_diagnostic(call['function']['name'],definitions,mcp_snapshot,config['api_key']))
         if recognized and not callable(mcp_response_handler):
             raise ValueError('MCP response handling is unavailable. No call from this response was executed.')
         search_count=len(calls)-len(recognized)
