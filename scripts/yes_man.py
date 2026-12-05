@@ -784,6 +784,58 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     except (KeyError,IndexError,TypeError,json.JSONDecodeError): raise ValueError('Unexpected server response. Check the server type and model.') from None
 
 
+def _mcp_alias_candidates(definitions, mcp_snapshot):
+    """Explicit short-name registry for this request's advertised MCP identities.
+
+    Canonical server-scoped names remain advertised. Short compatibility names
+    are never inferred from model strings or used as authorization identities.
+    Ambiguous or shadowing entries are not usable aliases.
+    """
+    import re
+    composed=compose_tool_definitions(definitions,mcp_snapshot)
+    advertised={definition['function']['name'] for definition in composed['definitions']}
+    candidates={}
+    for canonical,binding in composed['tool_mapping'].items():
+        readable=re.sub(r'[^A-Za-z0-9_]+','_',binding['tool_name']).strip('_')[:30] or 'tool'
+        short='mcp_'+readable
+        if short not in advertised:
+            candidates.setdefault(short,[]).append(canonical)
+    return {name:tuple(sorted(values)) for name,values in candidates.items()}
+
+
+def _normalize_mcp_compatibility_names(message, definitions, mcp_snapshot):
+    """Resolve only exact, registered, unambiguous aliases to advertised names.
+
+    Preserve call IDs and arguments. Responses replay names are normalized in
+    the same independently owned snapshot, after validating native correlation.
+    Canonical calls are returned untouched. This does not authorize execution.
+    """
+    candidates=_mcp_alias_candidates(definitions,mcp_snapshot)
+    aliases={name:values[0] for name,values in candidates.items() if len(values)==1}
+    calls=message.get('tool_calls')
+    if not isinstance(calls,list): return message
+    replacements={index:aliases[call['function']['name']] for index,call in enumerate(calls)
+                  if isinstance(call,dict) and isinstance(call.get('function'),dict)
+                  and isinstance(call['function'].get('name'),str) and call['function']['name'] in aliases}
+    if not replacements: return message
+    try:
+        if '_responses_output' in message:
+            from yes_man_responses import validate_history_output
+            validate_history_output(message['_responses_output'],calls)
+        normalized=deepcopy(message)
+        by_id={}
+        for index,canonical in replacements.items():
+            call=normalized['tool_calls'][index]
+            call['function']['name']=canonical
+            if 'id' in call: by_id[call['id']]=canonical
+        for item in normalized.get('_responses_output',[]):
+            if item.get('type')=='function_call' and item.get('call_id') in by_id:
+                item['name']=by_id[item['call_id']]
+        return normalized
+    except Exception:
+        raise ValueError('MCP compatibility alias correlation was invalid. No tool was executed.') from None
+
+
 def _unavailable_tool_diagnostic(requested, definitions, mcp_snapshot, api_key):
     """Rejection-only identity diagnostics; never include arguments or config."""
     import re
@@ -793,6 +845,7 @@ def _unavailable_tool_diagnostic(requested, definitions, mcp_snapshot, api_key):
         advertised={definition['function']['name'] for definition in definitions+staged}
         alternatives=sorted(alias for alias,binding in mapping.items()
                             if binding['tool_name']==requested and alias!=requested and alias in advertised)
+        alternatives=sorted(set(alternatives).union(_mcp_alias_candidates(definitions,mcp_snapshot).get(requested,())))
 
         def safe_name(name):
             # An arbitrary model string may contain reflected credentials or
@@ -912,6 +965,8 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
                         else ' Local web search was not invoked.')
                 raise ValueError(stage+' '+str(error)+detail+' No automatic retry was attempted.') from None
         if context is not None: context.raise_if_cancelled()
+        if mcp_snapshot is not None:
+            message=_normalize_mcp_compatibility_names(message,definitions,mcp_snapshot)
         calls=message.get('tool_calls')
         if not calls:
             content=message.get('content')
