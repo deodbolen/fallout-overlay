@@ -203,6 +203,27 @@ def _policy_editor(nav,view,policy=None):
                 else: draft['default_llm']=reference
 
 
+def _policy_choose_saved(nav,view):
+    from yes_man_llm_policy_management import select_policy
+    available={row['id'] for row in view['connections']}
+    policies=view['policies']
+    labels=[]
+    for policy in policies:
+        unavailable=any(ref not in available for ref in [policy['default_llm'],*policy['roles'].values()])
+        labels.append(safe_text(policy['name'])+(' [Unavailable]' if unavailable else '')+
+                      (' [Selected]' if policy['id']==view['selection']['policy_id'] else ''))
+    choice=nav.menu('YES MAN // SELECT POLICY',labels+['Cancel'],
+                    detail='Saved preference only. '+POLICY_UNAVAILABLE)
+    if choice is None or choice==len(policies): return
+    try:
+        select_policy(policies[choice]['id'],expected_revision=view['revision'],
+                      expected_catalog_revision=view['catalog_revision'],
+                      expected_selection_revision=view['selection']['revision'])
+    except (OSError,ValueError,TypeError,KeyError,RecursionError):
+        nav.menu('POLICY NOT SELECTED',['Back'],
+                 detail='Policy unavailable, configuration changed, or saving failed. Reload and select again.')
+
+
 def policy_management_view(nav):
     """Policy management using the existing highlight-and-Enter UI."""
     from yes_man_llm_policy_management import list_policies
@@ -231,9 +252,14 @@ def policy_management_view(nav):
                         labels.extend(wrapped); identifiers.extend([policy['id']]*len(wrapped))
             if view is not None:
                 labels.append('Create Policy'); identifiers.append('__create__')
+                labels.append('Select Policy'); identifiers.append('__select__')
             labels.append('Back'); identifiers.append(None)
         selected=max(0,min(selected,len(labels)-1))
-        nav.draw('YES MAN // LLM POLICIES',labels,selected,detail=POLICY_UNAVAILABLE,
+        selection=view['selection'] if view is not None else None
+        preference=('Selected Policy: '+selection['name'] if selection and selection['status']=='available' else
+                    'Selected Policy: Unavailable' if selection and selection['status']=='unavailable' else
+                    'Selected Policy: None')
+        nav.draw('YES MAN // LLM POLICIES',labels,selected,detail=preference+' // '+POLICY_UNAVAILABLE,
                  footer='Up/Down: Select   Enter: Open   R: Refresh   Esc: Back')
         key=nav.menu_key()
         if key in ('\x1b','\x1d','\x7f',curses.KEY_BACKSPACE,'q','Q'): return
@@ -247,6 +273,7 @@ def policy_management_view(nav):
             policy_id=identifiers[selected]
             if policy_id is None: return
             if policy_id=='__create__': _policy_editor(nav,view)
+            elif policy_id=='__select__': _policy_choose_saved(nav,view)
             else:
                 policy=next(row for row in view['policies'] if row['id']==policy_id)
                 _policy_editor(nav,view,policy)

@@ -13,6 +13,52 @@ import yes_man_llm_policy as schema
 import yes_man_llm_policy_store as store
 
 _EDITABLE = frozenset(('name', 'default_llm', 'roles'))
+_SELECTION_FILE = 'yes-man-llm-policy-selection.json'
+
+
+def _selection(directory):
+    try:
+        document=identities._read_json(directory/_SELECTION_FILE)
+        if document is None: return {'schema_version':1,'revision':0,'policy_id':None}
+        if (set(document)!={'schema_version','revision','policy_id'} or
+                type(document['schema_version']) is not int or document['schema_version']!=1 or
+                type(document['revision']) is not int or document['revision']<0 or
+                type(document['policy_id']) is not str or schema._ID.fullmatch(document['policy_id']) is None):
+            raise ValueError
+        return document
+    except (OSError,ValueError,TypeError,RecursionError):
+        raise ValueError('Invalid or unreadable saved policy selection.') from None
+
+
+def _selection_status(document,selection,identifiers):
+    policy=next((row for row in document['policies'] if row['id']==selection['policy_id']),None)
+    status='none' if selection['policy_id'] is None else 'unavailable'
+    if policy is not None:
+        try: schema.validate_policy(policy,identifiers)
+        except ValueError: pass
+        else: status='available'
+    return dict(selection,status=status,name=policy['name'] if policy is not None else None)
+
+
+def select_policy(policy_id, *, expected_revision, expected_catalog_revision, expected_selection_revision):
+    """Save only a policy reference under profiles -> registry -> policy locks.
+
+    Selection never activates execution or changes the Standard connection.
+    All three displayed revisions are mandatory; no automatic stale retries.
+    Deleted/unavailable selections remain stored and explicitly unavailable.
+    """
+    with _context(expected_catalog_revision) as (directory,identifiers,connections,revision):
+        with store._exclusive(directory):
+            document=store._read(directory,identifiers,allow_unavailable=True)
+            store._check_revision(document,expected_revision)
+            selected=schema.validate_policy(document['policies'][_index(document['policies'],policy_id)],identifiers)
+            current=_selection(directory)
+            if type(expected_selection_revision) is not int or current['revision']!=expected_selection_revision:
+                raise ValueError('Saved policy selection changed; reload before selecting.')
+            saved={'schema_version':1,'revision':current['revision']+1,'policy_id':selected['id']}
+            try: identities.atomic_json(directory/_SELECTION_FILE,saved)
+            except Exception: raise ValueError('Could not save policy selection.') from None
+            return _selection_status(document,saved,identifiers)
 
 
 @contextmanager
@@ -55,7 +101,9 @@ def list_policies():
     """
     with _context(None) as (directory, identifiers, connections, revision):
         with store._exclusive(directory):
-            return _result(store._read(directory, identifiers, allow_unavailable=True), connections, revision)
+            document=store._read(directory, identifiers, allow_unavailable=True)
+            return dict(_result(document, connections, revision),
+                        selection=_selection_status(document,_selection(directory),identifiers))
 
 
 def _recoverable_binding(record, reservations):
