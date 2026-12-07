@@ -111,7 +111,7 @@ def _policy_details(nav,policy,connections):
         visible=max(1,height-7)
         offset=max(0,min(offset,max(0,len(lines)-visible)))
         nav.draw('YES MAN // LLM POLICY',lines,offset,highlight=False,
-                 detail='Read only. '+POLICY_UNAVAILABLE,
+                 detail='Read only; unavailable references cannot be edited. '+POLICY_UNAVAILABLE,
                  footer='Up/Down: Scroll   Enter / Esc: Back')
         key=nav.menu_key()
         if key in ('\x1b','\x1d','\x7f',curses.KEY_BACKSPACE,'q','Q','\n','\r',curses.KEY_ENTER): return
@@ -121,8 +121,71 @@ def _policy_details(nav,policy,connections):
         elif key==curses.KEY_NPAGE: offset+=visible
 
 
+def _policy_editor(nav,view,policy=None):
+    """Edit reference-only data against the exact displayed store/catalog revisions."""
+    from uuid import uuid4
+    from yes_man_llm_policy_management import create, update
+    connections={row['id']:row for row in view['connections']}
+    if policy is not None and any(reference not in connections for reference in
+                                 [policy['default_llm'],*policy['roles'].values()]):
+        _policy_details(nav,policy,connections)
+        return
+    draft=({'schema_version':1,'id':'policy_'+uuid4().hex,'name':'','default_llm':None,'roles':{}}
+           if policy is None else dict(policy,roles=dict(policy['roles'])))
+    roles=(('reasoning','Reasoning'),('personality','Personality'),
+           ('tool_discovery','Tool Discovery'),('tool_execution','Tool Execution'))
+    message='Configuration only. '+POLICY_UNAVAILABLE
+    def label(reference):
+        if reference is None: return '(required)'
+        row=connections.get(reference)
+        return (row['display_name']+' ['+reference+']') if row else 'Unavailable ['+reference+']'
+    while True:
+        entries=[('name','Name: '+(draft['name'] or '(required)')),
+                 ('default_llm','Default LLM: '+label(draft['default_llm']))]
+        entries.extend((role,title+': '+(label(draft['roles'][role]) if role in draft['roles']
+                                       else 'Inherit Default')) for role,title in roles)
+        entries.extend([('view','View assignments'),('save','Save Policy'),('cancel','Cancel')])
+        choice=nav.menu('YES MAN // '+('CREATE POLICY' if policy is None else 'EDIT POLICY'),
+                        [safe_text(text) for _,text in entries],detail=message)
+        if choice is None or entries[choice][0]=='cancel': return
+        action=entries[choice][0]
+        if action=='name':
+            value=nav.text('LLM POLICY // NAME',draft['name'])
+            if value is not None: draft['name']=value
+        elif action=='view':
+            if draft['default_llm'] is None:
+                message='Choose a Default LLM first.'
+            else: _policy_details(nav,draft,connections)
+        elif action=='save':
+            if not draft['name'].strip() or draft['default_llm'] is None:
+                message='Policy name and Default LLM are required.'; continue
+            try:
+                guards={'expected_revision':view['revision'],
+                        'expected_catalog_revision':view['catalog_revision']}
+                if policy is None: create(draft,**guards)
+                else: update(policy['id'],{key:draft[key] for key in ('name','default_llm','roles')},**guards)
+                return
+            except (OSError,ValueError,TypeError,KeyError,RecursionError):
+                message=('Save rejected: invalid data, unavailable references, changed configuration or storage failure. '
+                         'Inputs retained. Cancel and reopen to reload stale selections.')
+        else:
+            optional=action!='default_llm'
+            rows=list(connections.values())
+            options=(['Inherit Default'] if optional else [])
+            options.extend(safe_text(row['display_name']+' ['+row['id']+']') for row in rows)
+            options.append('Cancel')
+            selected=nav.menu('LLM POLICY // CONNECTION',options,
+                              detail='Only verified saved connections. No automatic substitutions.')
+            if selected is None or selected==len(options)-1: continue
+            if optional and selected==0: draft['roles'].pop(action,None)
+            else:
+                reference=rows[selected-int(optional)]['id']
+                if optional: draft['roles'][action]=reference
+                else: draft['default_llm']=reference
+
+
 def policy_management_view(nav):
-    """Read-only policy list/details using the existing highlight-and-Enter UI."""
+    """Policy management using the existing highlight-and-Enter UI."""
     from yes_man_llm_policy_management import list_policies
     selected=0; view=None; width=None; labels=[]; identifiers=[]
     def reload():
@@ -147,10 +210,12 @@ def policy_management_view(nav):
                     for row in rows:
                         wrapped=wrap_chat_line(safe_text(row),max(1,width-1))
                         labels.extend(wrapped); identifiers.extend([policy['id']]*len(wrapped))
+            if view is not None:
+                labels.append('Create Policy'); identifiers.append('__create__')
             labels.append('Back'); identifiers.append(None)
         selected=max(0,min(selected,len(labels)-1))
-        nav.draw('YES MAN // LLM POLICIES',labels,selected,detail='Read only. '+POLICY_UNAVAILABLE,
-                 footer='Up/Down: Select   Enter: View   R: Refresh   Esc: Back')
+        nav.draw('YES MAN // LLM POLICIES',labels,selected,detail=POLICY_UNAVAILABLE,
+                 footer='Up/Down: Select   Enter: Open   R: Refresh   Esc: Back')
         key=nav.menu_key()
         if key in ('\x1b','\x1d','\x7f',curses.KEY_BACKSPACE,'q','Q'): return
         if key in (curses.KEY_UP,'k'): selected-=1
@@ -162,9 +227,10 @@ def policy_management_view(nav):
         elif key in ('\n','\r',curses.KEY_ENTER):
             policy_id=identifiers[selected]
             if policy_id is None: return
-            policy=next(row for row in view['policies'] if row['id']==policy_id)
-            connections={row['id']:row for row in view['connections']}
-            _policy_details(nav,policy,connections)
+            if policy_id=='__create__': _policy_editor(nav,view)
+            else:
+                policy=next(row for row in view['policies'] if row['id']==policy_id)
+                _policy_editor(nav,view,policy)
             view=reload(); width=None
 
 

@@ -509,7 +509,7 @@ class Navigator:
                 [('Configure network connections',8)],
                 [('Update',6),('Force Restart Overlay',16)],
                 [('Connection settings',11),('Select LLM profile',15),('Yes Man execution mode',18),
-                 ('LLM Policies (read only)',19)],
+                ('LLM Policies',19)],
                 [('Web search',12),('MCP Servers',14),
                  ('See MCP Response: '+('On' if navigator_settings.see_mcp_response() else 'Off'),17)],
             )
