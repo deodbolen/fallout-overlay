@@ -124,6 +124,31 @@ def save(policy, llm_ids):
         return _persist(directory, current, identifiers)
 
 
+def _check_revision(current, expected_revision):
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ValueError('A valid expected LLM policy revision is required.')
+    if current['revision'] != expected_revision:
+        raise ValueError('LLM policy configuration changed; reload before saving.')
+
+
+def _mutate(directory, llm_ids, change, *, expected_revision):
+    """Trusted management transaction using the existing store lock/validator.
+
+    The caller holds its verified catalog snapshot. Only the policy array is
+    passed to change; persistence revalidates the complete normalized document.
+    This helper never resolves connections or retries stale mutations.
+    """
+    identifiers = _catalog(llm_ids)
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ValueError('A valid expected LLM policy revision is required.')
+    with _exclusive(directory):
+        current = _read(directory, identifiers)
+        _check_revision(current, expected_revision)
+        change(current['policies'])
+        current['revision'] += 1
+        return _persist(directory, current, identifiers)
+
+
 def update(policy_id, policy, llm_ids, *, expected_revision):
     """Replace an existing exact ID using a mandatory store-revision guard.
 
@@ -139,8 +164,7 @@ def update(policy_id, policy, llm_ids, *, expected_revision):
     directory = config_dir()
     with _exclusive(directory):
         current = _read(directory, identifiers)
-        if current['revision'] != expected_revision:
-            raise ValueError('LLM policy configuration changed; reload before saving.')
+        _check_revision(current, expected_revision)
         index = next((i for i, row in enumerate(current['policies']) if row['id'] == policy_id), None)
         if index is None: raise ValueError('LLM policy is unavailable.')
         current['policies'][index] = normalized
