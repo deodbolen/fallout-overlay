@@ -1,8 +1,8 @@
 # Yes Man execution-mode safety contract
 
-Status: **Leg 0, Task 1/4 — configuration contract only.** Policy Mode is
+Status: **Leg 0, Task 2/4 — configuration contract and isolated persistence.** Policy Mode is
 reserved and experimental. This increment does not activate it, select a mode,
-load/save mode settings, route requests, or integrate skills or LLM policies.
+automatically load/save mode settings in the application, route requests, or integrate skills or LLM policies.
 Existing Yes Man behavior remains the Standard execution path.
 
 ## Pure configuration model
@@ -30,7 +30,8 @@ The proposed isolated document contains only:
 
 These functions do no I/O, execute no tools, and import no UI, network, model,
 skills, or MCP implementation. Recognizing `policy` is schema validation, not
-authorization to run it. No production caller imports this module yet.
+authorization to run it. Only the isolated persistence library imports these
+helpers; no live UI, request worker, or runner consults them yet.
 
 ## Mandatory invariants for future integration
 
@@ -109,6 +110,50 @@ No execution path, fallback, approval, or cancellation behavior changes here.
   navigator. Future modes need explicit ownership for histories, continuations,
   and approvals; sharing read-only discovery cannot imply sharing authorization.
 
+## Isolated persistence library (Task 2)
+
+`scripts/yes_man_execution_mode_store.py` adds explicit `load()` and
+`save(document, *, expected=...)` operations. It is not imported by any live UI,
+request worker, or runner. Neither operation selects an active mode. In
+particular, saving `policy` does not enable Policy execution in existing chat.
+
+Storage uses `ssh_manager.config_dir()/yes-man-execution-mode.json`, separate
+from `yes-man.json`, profiles, MCP settings, personality, and history. The store
+never reads those files or copies their data. `load()` returns a newly validated
+mode-only dictionary. A missing file returns Standard without creating anything.
+An empty object uses Task 1's missing-field default. Invalid JSON/UTF-8, duplicate
+keys, unsupported values/fields, non-object documents, special files, symlinks,
+unreadable files, and files exceeding 4096 bytes produce sanitized errors. Errors
+must not be treated as defaults by future callers.
+
+Saving validates both supplied documents before filesystem work. All writers use
+an exclusive advisory `flock` on `yes-man-execution-mode.lock` covering the
+current-document validation and atomic write. The lock and destination are
+owner-only (`0600`); newly created configuration directories use `0700`.
+`ssh_manager.atomic_json()` writes a private temporary file in the same directory
+then atomically replaces the destination. Readers see a complete old or new
+document. Existing malformed storage is not silently overwritten by a save.
+
+The document has one setting. Concurrent unconditional saves are serialized
+explicit assignments: the last committed assignment wins, with no partial-file
+or read/modify/write field loss. To protect a UI edit based on a previously read
+value, future callers should use:
+
+```python
+previous = store.load()
+store.save({"execution_mode": "policy"}, expected=previous)
+```
+
+If another writer changed the stored value, the second call fails and must ask
+the caller to reload; it must not retry or overwrite automatically. The optional
+check compares values, not revision history, so it does not detect an ABA change
+(Standard to Policy and back to Standard). This is configuration persistence,
+not a request/execution journal. Future request-local binding remains mandatory.
+
+The lock coordinates cooperating writers only. Shared atomic persistence does
+not add fsync/power-loss durability guarantees. A save error never initiates
+work, changes a running request, selects another mode, or replays an operation.
+
 ## Validation boundary and next task
 
 Unit tests cover strict values, missing-field legacy defaults, invalid explicit
@@ -117,7 +162,10 @@ Existing Standard regressions must continue passing. Runtime invariants above
 are requirements for later integration; no test here claims an inactive Policy
 runner, cross-mode router, or immutable request binding already exists.
 
-**Next: Leg 0 Task 2/4 — isolated mode persistence and selection, after independent
-validation.** Persistence must distinguish a missing file from invalid content;
-invalid explicit settings must not be silently reset. No filename, writer, UI,
-Policy runner, LLM orchestration, or skills integration is introduced in Task 1.
+Persistence tests cover missing/invalid configurations, round-trips, private
+permissions, atomic replacement and failure, serialized concurrent saves,
+expected-value conflicts, and byte-for-byte preservation of unrelated files.
+
+**Next: Leg 0 Task 3/4 — UI selection and guarded switching between requests.**
+Selection and routing still require independent validation. No UI, runner,
+Policy activation, orchestration, or skills integration is introduced here.
