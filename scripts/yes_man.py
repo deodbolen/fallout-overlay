@@ -939,6 +939,10 @@ def reply(config,messages,context:RequestContext=None,*,discovered_by_server=Non
             '\nExecution budget for this user request: Remaining model requests (including current): '+str(remaining_models)+
             '; Remaining MCP executions: '+str(mcp_limit-mcp_calls_used)+
             '; Remaining web searches: '+str(remaining_searches)+'. '
+            'Maximum MCP calls permitted in your next response: '+str(0 if final_request else mcp_limit-mcp_calls_used)+'. '
+            'Requesting more MCP calls than this number causes the entire batch to be rejected before execution. '
+            'Use already collected evidence when sufficient. If additional tool operations are necessary, '
+            'request no more MCP calls than this allowance. '
             'Reserve the final model request for a user-facing answer using the results already collected. '
             'If evidence is insufficient, state the limitation; do not invent results.')
         if final_request:

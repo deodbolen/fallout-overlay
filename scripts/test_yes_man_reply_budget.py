@@ -22,7 +22,39 @@ class ReplyBudgetTests(unittest.TestCase):
                           r'Remaining MCP executions: (\d+); Remaining web searches: (\d+)', directive)
         self.assertIsNotNone(match)
         self.assertIn('Reserve the final model request for a user-facing answer', directive)
-        return tuple(map(int, match.groups()))
+        remaining = tuple(map(int, match.groups()))
+        allowance = 0 if remaining[0] == 1 else remaining[1]
+        self.assertIn('Maximum MCP calls permitted in your next response: '+str(allowance)+'.', directive)
+        self.assertIn('entire batch to be rejected before execution', directive)
+        self.assertIn('Use already collected evidence when sufficient', directive)
+        self.assertIn('request no more MCP calls than this allowance', directive)
+        return remaining
+
+    def test_next_response_allowance_at_eight_three_one_and_zero(self):
+        for api, protocol in PROTOCOLS:
+            with self.subTest(api=api, protocol=protocol):
+                result = batches.BatchTests().run_batch(api, protocol,
+                    [['list_profiles']*5, ['list_series']*2, ['list_episodes']])
+                self.assertIsNone(result['error'])
+                self.assertEqual([self.notice(payload, api) for payload in result['payloads']],
+                                 [(6,8,3), (5,3,3), (4,1,3), (3,0,3)])
+                self.assertEqual(len(result['calls']), 8)
+                self.assertEqual(result['answers'], ['Final answer'])
+
+    def test_over_budget_batches_are_not_split_retried_or_partially_executed(self):
+        for api, protocol in PROTOCOLS:
+            for used, requested in ((0,9), (5,5), (7,2), (8,1)):
+                with self.subTest(api=api, protocol=protocol, used=used, requested=requested):
+                    earlier = [['list_profiles']*used] if used else []
+                    result = batches.BatchTests().run_batch(api, protocol,
+                        earlier + [['create_playlist']*requested + ['web_search']])
+                    self.assertIsInstance(result['error'], ValueError)
+                    self.assertIn('budget', str(result['error']))
+                    self.assertEqual(len(result['payloads']), len(earlier)+1)
+                    self.assertEqual(result['events'], ['list_profiles']*used)
+                    self.assertEqual(len(result['calls']), used)
+                    self.assertEqual(result['prompts'], [])
+                    self.assertEqual(self.notice(result['payloads'][-1], api)[1], 8-used)
 
     def test_six_requests_and_answer_only_final_all_protocols(self):
         for api, protocol in PROTOCOLS:
