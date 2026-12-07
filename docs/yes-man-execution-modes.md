@@ -1,9 +1,10 @@
 # Yes Man execution-mode safety contract
 
-Status: **Leg 0, Task 2/4 — configuration contract and isolated persistence.** Policy Mode is
-reserved and experimental. This increment does not activate it, select a mode,
-automatically load/save mode settings in the application, route requests, or integrate skills or LLM policies.
-Existing Yes Man behavior remains the Standard execution path.
+Status: **Leg 0, Task 3/4 — saved preference UI with guarded admission.** Policy
+Mode remains unavailable. Users may save its preference, but chat submission is
+refused until it is explicitly changed back to Standard. No Policy runner,
+orchestration, skills integration, or cross-mode fallback is introduced.
+Existing Yes Man execution remains the Standard path.
 
 ## Pure configuration model
 
@@ -30,8 +31,8 @@ The proposed isolated document contains only:
 
 These functions do no I/O, execute no tools, and import no UI, network, model,
 skills, or MCP implementation. Recognizing `policy` is schema validation, not
-authorization to run it. Only the isolated persistence library imports these
-helpers; no live UI, request worker, or runner consults them yet.
+authorization to run it. The isolated persistence library and preference UI
+reuse these helpers; the Standard runner itself does not interpret mode settings.
 
 ## Mandatory invariants for future integration
 
@@ -80,7 +81,7 @@ helpers; no live UI, request worker, or runner consults them yet.
 
 Future routers must fail closed if a mode runner is unavailable. Catching a
 Policy error and calling Standard is forbidden even when described as recovery.
-No execution path, fallback, approval, or cancellation behavior changes here.
+Task 3 adds only UI admission checks and switching guards, not a mode router.
 
 ## Existing architectural coupling to address later
 
@@ -113,9 +114,9 @@ No execution path, fallback, approval, or cancellation behavior changes here.
 ## Isolated persistence library (Task 2)
 
 `scripts/yes_man_execution_mode_store.py` adds explicit `load()` and
-`save(document, *, expected=...)` operations. It is not imported by any live UI,
-request worker, or runner. Neither operation selects an active mode. In
-particular, saving `policy` does not enable Policy execution in existing chat.
+`save(document, *, expected=...)` operations. Neither operation selects an active
+runner. In particular, saving `policy` does not enable Policy execution. Task 3's
+UI uses this library without changing its storage or LLM-profile lifecycle.
 
 Storage uses `ssh_manager.config_dir()/yes-man-execution-mode.json`, separate
 from `yes-man.json`, profiles, MCP settings, personality, and history. The store
@@ -166,6 +167,54 @@ Persistence tests cover missing/invalid configurations, round-trips, private
 permissions, atomic replacement and failure, serialized concurrent saves,
 expected-value conflicts, and byte-for-byte preservation of unrelated files.
 
-**Next: Leg 0 Task 3/4 — UI selection and guarded switching between requests.**
-Selection and routing still require independent validation. No UI, runner,
-Policy activation, orchestration, or skills integration is introduced here.
+## Saved preference UI and guards (Task 3)
+
+Select **Execution mode** in the Yes Man menu, or **Settings → LLM Connections →
+Yes Man execution mode**. The existing highlight-and-Enter menu presents Standard,
+Policy (Experimental), and Cancel. It marks the saved preference and separately
+states that Standard is available and Policy is not yet available for execution.
+This setting is independent of the selected LLM connection profile.
+
+Every save supplies the document loaded when the menu opened as `expected`.
+A stale edit is rejected without retrying. Invalid/unreadable storage is shown
+as a sanitized error and is never reset. Cancel writes nothing.
+
+`chat()` checks the preference at entry and again immediately before admitting
+each worker. Missing storage retains Standard. Policy or invalid storage refuses
+submission before clearing the draft or appending its message; there is no
+Standard fallback. An admitted worker continues using the existing Standard
+engine and captured request state; it never consults a changed preference to
+change its execution path. Neither `reply()` nor `_completion()` was modified.
+
+The navigator owns a locked set of worker tokens. Selection rejects changes both
+before opening the menu and immediately before saving if any worker remains.
+Escape cancels a request but does not remove its token: only worker completion
+does. This preserves responsive cancellation without claiming that a cancelled,
+blocking network operation has already finished. Starting a new Standard chat
+retains its existing behavior; mode switching remains blocked until workers exit.
+
+The MCP bridge can return cancellation or a delivery failure before remote
+cleanup is confirmed. If a worker entered that bridge and did not receive its
+successful completion envelope, the navigator conservatively retains a switching
+block until Fallout Overlay (or the standalone navigator process) restarts.
+Reopening chat alone does not reset it. Successful denied/error tool-result
+envelopes do not imply an unknown lifecycle. This guard does not alter MCP
+permissions, approval, dispatch, or retry behavior.
+
+Limitations: activity tracking is local to one navigator, not a cross-process
+execution lock. External preference writers cannot redirect an already-admitted
+Standard worker; CAS protects UI saves, not an execution journal. The current
+bridge has no separate cleanup acknowledgment. Formal immutable request-local
+mode binding, routing ownership, cross-mode cancellation verification, and Policy
+capability remain Task 4 work. Direct callers of the Standard `reply()` engine
+are unchanged and are not a Policy entry point.
+
+UI tests exercise legacy labels, persistence/reopening, stale saves, corrupt
+storage, unavailable Policy, admission rechecks, active and cancelled workers,
+unconfirmed MCP cleanup, sanitized write failures, profile-menu navigation, and
+unchanged unrelated configuration. These use mocked terminal/model/bridge I/O;
+they do not establish real Debian curses/VTE interaction.
+
+**Next: Leg 0 Task 4/4 — request-local mode binding, independent routing,
+cancellation and Standard regression verification.** Do not activate Policy as
+part of the preference UI increment.

@@ -15,6 +15,8 @@ from copy import deepcopy
 import yes_man
 import yes_man_tool_settings
 import navigator_settings
+import yes_man_execution_mode as execution_mode
+import yes_man_execution_mode_store as execution_mode_store
 from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
@@ -25,6 +27,65 @@ from chat_markdown import BOLD, ITALIC, CODE, HEADING, STRIKE, LINK, DisplayLine
 # A separate GUI exit signal avoids relying solely on bytes queued in VTE.
 _exit_requested=threading.Event()
 _exit_handler_installed=False
+POLICY_UNAVAILABLE='Policy Mode not yet available for execution.'
+MODE_CONFIGURATION_ERROR='Execution-mode configuration is invalid or unreadable. No request was started.'
+MODE_BUSY='Cannot change execution mode while a Yes Man request is active.'
+MODE_UNCERTAIN='Cannot change execution mode: MCP cleanup is unconfirmed. Restart Fallout Overlay before changing modes.'
+
+
+def _execution_state(nav):
+    """UI-owned activity guard, retained after leaving chat until workers exit."""
+    state=getattr(nav,'yes_man_execution_state',None)
+    if not isinstance(state,dict):
+        state={'lock':threading.Lock(),'active':set(),'uncertain':False}
+        nav.yes_man_execution_state=state
+    return state
+
+
+def _standard_preference():
+    try: mode=execution_mode.resolve_mode(execution_mode_store.load())
+    except (OSError,ValueError): raise ValueError(MODE_CONFIGURATION_ERROR) from None
+    if mode!=execution_mode.STANDARD: raise ValueError(POLICY_UNAVAILABLE)
+
+
+def _begin_standard_request(nav):
+    state=_execution_state(nav)
+    with state['lock']:
+        _standard_preference()
+        token=object()
+        state['active'].add(token)
+    return state,token
+
+
+def configure_execution_mode(nav):
+    """Save a preference only. Policy remains unavailable; active work cannot switch."""
+    state=_execution_state(nav)
+    with state['lock']:
+        if state['active']: nav.message=MODE_BUSY; return
+        if state['uncertain']: nav.message=MODE_UNCERTAIN; return
+        try:
+            previous=execution_mode_store.load()
+            saved=execution_mode.resolve_mode(previous)
+        except (OSError,ValueError): nav.message=MODE_CONFIGURATION_ERROR; return
+    labels=['Standard'+(' [Saved]' if saved==execution_mode.STANDARD else ''),
+            'Policy (Experimental)'+(' [Saved]' if saved==execution_mode.POLICY else ''),'Cancel']
+    choice=nav.menu('YES MAN // SETTINGS // EXECUTION MODE',labels,
+                    detail='Saved preference: '+('Standard' if saved==execution_mode.STANDARD else 'Policy (Experimental)')+
+                    '. Runtime: Standard available. '+POLICY_UNAVAILABLE)
+    if choice not in (0,1): return
+    selected=(execution_mode.STANDARD,execution_mode.POLICY)[choice]
+    with state['lock']:
+        if state['active']: nav.message=MODE_BUSY; return
+        if state['uncertain']: nav.message=MODE_UNCERTAIN; return
+        try:
+            execution_mode_store.save({'execution_mode':selected},expected=previous)
+        except (OSError,ValueError) as error:
+            nav.message=('Execution-mode preference changed elsewhere. Reload settings before saving.'
+                         if str(error)=='Execution-mode configuration changed; reload before saving.'
+                         else 'Could not save execution mode. Reload settings before continuing.')
+            return
+    nav.message=('Saved mode preference: Standard. Runtime: Standard available.' if selected==execution_mode.STANDARD
+                 else 'Saved mode preference: Policy (Experimental). '+POLICY_UNAVAILABLE)
 
 
 def install_exit_handler():
@@ -588,11 +649,12 @@ def run(nav):
     try:
         while True:
             _collect_yes_man_discovery(nav)
-            choice=nav.menu('YES MAN // PERSONAL ASSISTANT',['Chat','New conversation','Select LLM profile','Back'],
+            choice=nav.menu('YES MAN // PERSONAL ASSISTANT',['Chat','New conversation','Select LLM profile','Execution mode','Back'],
                             detail=nav.message or 'Yes Man is ready. Configured MCP tools discover in the background.')
-            if choice is None or choice==3: return
+            if choice is None or choice==4: return
             if choice==1: nav.yes_man_messages=[]; nav.message='New conversation started.'
             elif choice==2: select_profile(nav)
+            elif choice==3: configure_execution_mode(nav)
             else:
                 chat(nav)
                 return
@@ -920,6 +982,8 @@ def _refresh_mcp_response_visibility(transcript):
 
 
 def chat(nav):
+    try: _standard_preference()
+    except ValueError as error: nav.message=str(error); return
     config=yes_man.settings()
     try: yes_man.validate(config)
     except ValueError:
@@ -1048,6 +1112,8 @@ def chat(nav):
                 value=field.value.strip()
                 if not value and selected_tool is not None: value='Run '+tool_label
                 if not value: continue
+                try: mode_state,mode_token=_begin_standard_request(nav)
+                except ValueError as error: status=str(error); continue
                 manual=deepcopy(selected_tool)
                 if manual is not None: value+='\n[Selected tool: '+tool_label+']'
                 selected_tool=None; tool_label=None; tool_focus=False
@@ -1065,7 +1131,9 @@ def chat(nav):
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
-                         context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals):
+                         context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals,
+                         mode_state=mode_state,mode_token=mode_token):
+                    mcp_pending=False
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
@@ -1093,13 +1161,16 @@ def chat(nav):
                                     raise ValueError('Could not validate MCP discovery for this request.') from None
                                 if discovered:
                                     def report_tool(message,mapping,protocol,context=None):
+                                        nonlocal mcp_pending
                                         name=message['tool_calls'][0]['function']['name']
                                         label=mapping[name]['tool_name']
                                         activity.put({'role':'tool','_mcp_status':'requested',
                                                       '_hidden':not navigator_settings.see_mcp_response(),
                                                       'content':label+': requested. Waiting for approval or execution.'})
+                                        mcp_pending=True
                                         outcome=mcp_tool_response(message,mapping,protocol,context=context,
                                                                   on_approval=lambda proposal,resolve: approvals.put((proposal,resolve)))
+                                        if isinstance(outcome,dict) and outcome.get('ok') is True: mcp_pending=False
                                         try:
                                             if outcome.get('ok') is True:
                                                 payload=json.loads(outcome['tool_message']['content'])
@@ -1136,8 +1207,18 @@ def chat(nav):
                         context.cancel()
                     except Exception as error:
                         if not context.is_cancelled(): errors.append(error)
-                    finally: done.set()
-                task=threading.Thread(target=work,daemon=True); task.start()
+                    finally:
+                        with mode_state['lock']:
+                            mode_state['active'].discard(mode_token)
+                            if mcp_pending: mode_state['uncertain']=True
+                        done.set()
+                try:
+                    task=threading.Thread(target=work,daemon=True); task.start()
+                except Exception:
+                    with mode_state['lock']: mode_state['active'].discard(mode_token)
+                    task=None; done.set()
+                    status='Could not start Yes Man request. No execution mode was changed.'
+                    continue
                 status='Yes Man is thinking…  You can type your next message.'
             else: field.edit(key)
     finally:
