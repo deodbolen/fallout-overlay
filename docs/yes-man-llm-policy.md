@@ -14,6 +14,10 @@ IDs and retirement history. These are not yet usable catalog bindings; Policy
 execution and historical pending reservations remain unavailable until verified
 binding and recovery are implemented in Task 3.
 
+[Identity Migration Task 3](yes-man-verified-binding.md) implements verified
+metadata binding/recovery while leaving policy connection resolution and the
+usable catalog gated for Task 4. Historical name-only reservations remain pending.
+
 `scripts/yes_man_llm_policy.py` is a pure reference-only schema. It is not loaded
 by the application. Standard execution, profile selection, MCP authorization,
 cancellation, and the unavailable Policy execution route remain unchanged.

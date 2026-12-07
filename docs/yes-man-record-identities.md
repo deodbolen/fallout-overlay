@@ -1,5 +1,11 @@
 # Identity Migration Task 2/4 — immutable saved-record identity
 
+Update: [Task 3](yes-man-verified-binding.md) now captures proven reservations and
+implements reciprocal-marker verification and explicit interruption recovery.
+It adds preservation/retirement of binding metadata to these same profile
+transactions. Policy connection resolution and the usable catalog remain gated
+for Task 4; historical unproven reservations are never silently promoted.
+
 Saved-profile lifecycle operations now preserve opaque per-record IDs through
 the [shared profile transaction](yes-man-profile-transactions.md). This is record
 metadata only: it does not activate policy bindings, reservations, model routing,

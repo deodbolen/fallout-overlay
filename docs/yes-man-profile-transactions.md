@@ -5,6 +5,11 @@ IDs and retirement metadata to this transaction boundary. Its known `_llm_id`
 field is preserved by edits; arbitrary unknown per-record fields still follow
 the existing whitelist behavior. Policy binding remains gated for Task 3.
 
+[Task 3](yes-man-verified-binding.md) additionally preserves `_llm_binding` and
+retires bound reservation IDs on deletion, using this same transaction helper.
+Only verified metadata is available; policy resolver/catalog integration remains
+Task 4 work.
+
 This increment addresses the lost-update/profile-resurrection findings from
 [the lifecycle audit](yes-man-identity-lifecycle-audit.md). It does **not** bind
 identities, activate pending reservations, or enable Policy execution. Leg 1

@@ -12,6 +12,11 @@ IDs through edit/rename/selection and retires them on deletion. Historical pendi
 reservations still cannot prove their original record; verified registry binding
 and interrupted-write recovery remain Task 3 work.
 
+[Task 3](yes-man-verified-binding.md) now provides guarded proof capture, binding,
+and fail-closed explicit recovery. The historical findings below remain relevant
+to unproven old reservations and uncoordinated writers. Policy resolver/catalog
+activation is still deferred to Task 4; Leg 1 is not complete.
+
 **Status: blocked; Leg 1 is not complete.** No production identity resolution
 was enabled. The safe improvement in this increment is executable audit/guard
 coverage and a staged migration plan, with no application behavior changes.

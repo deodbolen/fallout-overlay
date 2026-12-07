@@ -4,6 +4,7 @@ import json
 import multiprocessing
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -115,11 +116,24 @@ class LlmIdentityTests(unittest.TestCase):
 
     def test_mutation_between_observation_and_registry_commit_cannot_create_binding(self):
         atomic = identity.atomic_json
+        revision = yes_man.profile_snapshot()[1]
+        started = threading.Event(); finished = threading.Event(); errors = []
+        workers = []
+        def edit():
+            started.set()
+            try:
+                yes_man.save_profile('One', dict(self.connection, model='Concurrent replacement'), overwrite=True,
+                                     expected=revision)
+            except Exception as error: errors.append(error)
+            finally: finished.set()
         def racing_write(path, document):
-            yes_man.save_profile('One', dict(self.connection, model='Concurrent replacement'), overwrite=True,
-                                 expected=yes_man.profile_snapshot()[1])
+            worker = threading.Thread(target=edit); workers.append(worker); worker.start()
+            self.assertTrue(started.wait(5))
+            self.assertFalse(finished.wait(.05))  # Registry now holds the profile lock too.
             atomic(path, document)
         with patch.object(identity, 'atomic_json', side_effect=racing_write): identifier = self.reserve()
+        for worker in workers: worker.join(5); self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
         self.assertEqual(yes_man.settings()['model'], 'Concurrent replacement')
         with self.assertRaises(ValueError): identity.resolve(identifier)
         self.assertEqual(identity.available_ids(), [])

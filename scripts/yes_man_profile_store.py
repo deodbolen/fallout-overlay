@@ -13,6 +13,8 @@ CONFLICT = 'LLM profiles changed; reload before saving.'
 REVISION_FIELD = '_profile_revision'
 IDENTITY_FIELD = '_llm_id'
 RETIRED_FIELD = '_retired_llm_ids'
+BINDING_FIELD = '_llm_binding'
+RETIRED_BINDINGS_FIELD = '_retired_llm_binding_ids'
 _IDENTITY = re.compile(r'llm_[0-9a-f]{32}')
 
 
@@ -36,6 +38,25 @@ def validate_identities(document):
             identifier = _identity(record[IDENTITY_FIELD])
             if identifier in seen: raise ValueError('Duplicate or retired LLM profile identity.')
             seen.add(identifier)
+    retired_bindings = document.get(RETIRED_BINDINGS_FIELD, [])
+    if type(retired_bindings) is not list: raise ValueError('Invalid retired LLM bindings.')
+    for value in retired_bindings:
+        identifier = _identity(value)
+        if identifier in seen: raise ValueError('Duplicate or retired LLM binding identity.')
+        seen.add(identifier)
+    nonces = set()
+    for record in document.get('profiles', {}).values():
+        if type(record) is dict and BINDING_FIELD in record:
+            binding = record[BINDING_FIELD]
+            if (IDENTITY_FIELD not in record or type(binding) is not dict or
+                    set(binding) != {'identity_id', 'nonce'} or type(binding['nonce']) is not str or
+                    re.fullmatch(r'[0-9a-f]{32}', binding['nonce']) is None):
+                raise ValueError('Invalid LLM binding metadata.')
+            identifier = _identity(binding['identity_id'])
+            if identifier in seen or binding['nonce'] in nonces:
+                raise ValueError('Duplicate or retired LLM binding identity.')
+            seen.add(identifier)
+            nonces.add(binding['nonce'])
     return seen
 
 

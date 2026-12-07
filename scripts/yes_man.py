@@ -111,6 +111,8 @@ def save_profile(name,config,*,overwrite=False,expected=profile_store.UNSET):
             # The current locked record is authoritative, never the input's ID.
             if type(saved[name]) is dict and profile_store.IDENTITY_FIELD in saved[name]:
                 record[profile_store.IDENTITY_FIELD]=saved[name][profile_store.IDENTITY_FIELD]
+                if profile_store.BINDING_FIELD in saved[name]:
+                    record[profile_store.BINDING_FIELD]=deepcopy(saved[name][profile_store.BINDING_FIELD])
         else:
             # A copy/new-name save is a new record even with identical contents.
             record[profile_store.IDENTITY_FIELD]=profile_store.new_identity(document)
@@ -158,6 +160,10 @@ def delete_profile(name,*,expected):
             retired=document.setdefault(profile_store.RETIRED_FIELD,[])
             retired.append(record[profile_store.IDENTITY_FIELD])
             retired.sort()
+            if profile_store.BINDING_FIELD in record:
+                bindings=document.setdefault(profile_store.RETIRED_BINDINGS_FIELD,[])
+                bindings.append(record[profile_store.BINDING_FIELD]['identity_id'])
+                bindings.sort()
         del saved[name]
         if document.get('active_profile')==name: document['active_profile']=''
     profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
