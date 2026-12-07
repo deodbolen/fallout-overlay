@@ -67,23 +67,22 @@ class ExecutionModeUITests(unittest.TestCase):
         nav.menu.assert_not_called()
         self.assertEqual(nav.message, ui.MODE_CONFIGURATION_ERROR)
         self.assertEqual(path.read_bytes(), raw)
-        with patch('yes_man.settings') as settings:
-            ui.chat(nav)
-            settings.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'invalid or unreadable'):
+            ui._begin_request(nav)
         self.assertNotIn('secret', nav.message)
 
     def test_policy_chat_never_enters_standard_pipeline(self):
         store.save({'execution_mode': 'policy'})
-        nav = self.nav()
-        with patch('yes_man.settings') as settings, patch('yes_man.reply') as reply:
-            ui.chat(nav)
-            settings.assert_not_called()
-            reply.assert_not_called()
-        self.assertEqual(nav.message, ui.POLICY_UNAVAILABLE)
+        nav, frames, contexts, calls = thinking.ThinkingIndicatorTests().run_chat(
+            ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
+        self.assertEqual(calls, 0)
+        self.assertEqual(contexts[0].execution_mode, 'policy')
+        self.assertIn({'role': 'error', 'content': ui.POLICY_UNAVAILABLE}, frames[-1]['messages'])
+        self.assertFalse(ui._execution_state(nav)['active'])
 
     def test_active_switch_is_rejected_before_menu_and_again_before_save(self):
         nav = self.nav(1)
-        state, token = ui._begin_standard_request(nav)
+        state, token, _ = ui._begin_request(nav)
         ui.configure_execution_mode(nav)
         nav.menu.assert_not_called()
         self.assertEqual(nav.message, ui.MODE_BUSY)
@@ -93,20 +92,22 @@ class ExecutionModeUITests(unittest.TestCase):
         self.assertEqual(nav.message, ui.MODE_BUSY)
         self.assertFalse((self.directory/store.FILENAME).exists())
 
-    def test_preference_is_rechecked_at_submission(self):
+    def test_preference_is_bound_at_submission(self):
         nav = self.nav()
-        ui._standard_preference()
+        state, token, first = ui._begin_request(nav)
         store.save({'execution_mode': 'policy'})
-        with self.assertRaisesRegex(ValueError, 'not yet available'):
-            ui._begin_standard_request(nav)
-        self.assertFalse(ui._execution_state(nav)['active'])
+        self.assertEqual(first.execution_mode, 'standard')
+        state['active'].discard(token)
+        state, token, second = ui._begin_request(nav)
+        self.assertEqual(second.execution_mode, 'policy')
+        state['active'].discard(token)
 
-    def test_policy_changed_after_chat_entry_preserves_draft_and_history(self):
-        with patch.object(store, 'load', side_effect=[{'execution_mode': 'standard'}, {'execution_mode': 'policy'}]):
+    def test_invalid_mode_at_submission_preserves_draft_and_history(self):
+        with patch.object(store, 'load', side_effect=ValueError('private configuration')):
             nav, frames, _, calls = thinking.ThinkingIndicatorTests().run_chat(['h', 'i', '\n', '\x1b'])
         self.assertEqual(calls, 0)
         self.assertEqual(len(nav.yes_man_messages), 2)
-        self.assertIn(ui.POLICY_UNAVAILABLE, frames[-1]['status'])
+        self.assertEqual(ui.MODE_CONFIGURATION_ERROR, frames[-1]['status'])
         self.assertFalse(ui._execution_state(nav)['active'])
 
     def test_settings_entry_preserves_connection_and_profile_actions(self):
@@ -127,7 +128,7 @@ class ExecutionModeUITests(unittest.TestCase):
 
     def test_cancelled_worker_blocks_selection_until_it_finishes(self):
         harness = thinking.ThinkingIndicatorTests()
-        original = ui._begin_standard_request
+        original = ui._begin_request
         captured = []
         def begin(nav):
             result = original(nav)
@@ -139,7 +140,7 @@ class ExecutionModeUITests(unittest.TestCase):
             if captured:
                 ui.configure_execution_mode(captured[-1])
                 self.assertEqual(captured[-1].message, ui.MODE_BUSY)
-        with patch.object(ui, '_begin_standard_request', side_effect=begin), patch.object(ui.RequestContext, 'cancel', cancel):
+        with patch.object(ui, '_begin_request', side_effect=begin), patch.object(ui.RequestContext, 'cancel', cancel):
             nav, _, _, calls = harness.run_chat(['h', 'i', '\n', '\x1b'])
         self.assertEqual(calls, 0)
         self.assertFalse(ui._execution_state(nav)['active'])
@@ -166,7 +167,7 @@ class ExecutionModeUITests(unittest.TestCase):
             if uncertain:
                 nav.menu.assert_not_called()
                 self.assertEqual(nav.message, ui.MODE_UNCERTAIN)
-                _, token = ui._begin_standard_request(nav)
+                _, token, _ = ui._begin_request(nav)
                 state['active'].discard(token)
             else: nav.menu.assert_called_once()
 

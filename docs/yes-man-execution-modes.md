@@ -1,10 +1,10 @@
 # Yes Man execution-mode safety contract
 
-Status: **Leg 0, Task 3/4 — saved preference UI with guarded admission.** Policy
-Mode remains unavailable. Users may save its preference, but chat submission is
-refused until it is explicitly changed back to Standard. No Policy runner,
-orchestration, skills integration, or cross-mode fallback is introduced.
-Existing Yes Man execution remains the Standard path.
+Status: **Leg 0, Task 4/4 — immutable request binding and explicit routing.**
+Policy Mode remains deliberately unavailable. Its separate entry point fails
+without invoking Standard. No Policy orchestrator, skills integration, or
+cross-mode fallback is introduced. Existing Yes Man execution remains the
+Standard path. Leg 0 awaits independent validation before acceptance.
 
 ## Pure configuration model
 
@@ -81,7 +81,7 @@ reuse these helpers; the Standard runner itself does not interpret mode settings
 
 Future routers must fail closed if a mode runner is unavailable. Catching a
 Policy error and calling Standard is forbidden even when described as recovery.
-Task 3 adds only UI admission checks and switching guards, not a mode router.
+Task 4 binds the mode and adds an explicit router; it does not implement Policy.
 
 ## Existing architectural coupling to address later
 
@@ -149,19 +149,18 @@ If another writer changed the stored value, the second call fails and must ask
 the caller to reload; it must not retry or overwrite automatically. The optional
 check compares values, not revision history, so it does not detect an ABA change
 (Standard to Policy and back to Standard). This is configuration persistence,
-not a request/execution journal. Future request-local binding remains mandatory.
+not a request/execution journal. Request-local binding is independent of storage.
 
 The lock coordinates cooperating writers only. Shared atomic persistence does
 not add fsync/power-loss durability guarantees. A save error never initiates
 work, changes a running request, selects another mode, or replays an operation.
 
-## Validation boundary and next task
+## Validation boundaries
 
 Unit tests cover strict values, missing-field legacy defaults, invalid explicit
 values, mode-only documents, input independence, and sanitized exceptions.
-Existing Standard regressions must continue passing. Runtime invariants above
-are requirements for later integration; no test here claims an inactive Policy
-runner, cross-mode router, or immutable request binding already exists.
+Existing Standard regressions must continue passing. An unavailable Policy
+entry point is not an operational Policy orchestrator.
 
 Persistence tests cover missing/invalid configurations, round-trips, private
 permissions, atomic replacement and failure, serialized concurrent saves,
@@ -179,12 +178,11 @@ Every save supplies the document loaded when the menu opened as `expected`.
 A stale edit is rejected without retrying. Invalid/unreadable storage is shown
 as a sanitized error and is never reset. Cancel writes nothing.
 
-`chat()` checks the preference at entry and again immediately before admitting
-each worker. Missing storage retains Standard. Policy or invalid storage refuses
-submission before clearing the draft or appending its message; there is no
-Standard fallback. An admitted worker continues using the existing Standard
-engine and captured request state; it never consults a changed preference to
-change its execution path. Neither `reply()` nor `_completion()` was modified.
+Task 4 replaces Task 3's entry/submission availability checks with one saved-mode
+resolution at submission. Invalid storage refuses submission before clearing the
+draft or appending its message. Missing storage binds Standard. A valid Policy
+request reaches the separate unavailable entry point and displays its error
+without model or tool execution. Neither `reply()` nor `_completion()` was modified.
 
 The navigator owns a locked set of worker tokens. Selection rejects changes both
 before opening the menu and immediately before saving if any worker remains.
@@ -204,17 +202,76 @@ permissions, approval, dispatch, or retry behavior.
 Limitations: activity tracking is local to one navigator, not a cross-process
 execution lock. External preference writers cannot redirect an already-admitted
 Standard worker; CAS protects UI saves, not an execution journal. The current
-bridge has no separate cleanup acknowledgment. Formal immutable request-local
-mode binding, routing ownership, cross-mode cancellation verification, and Policy
-capability remain Task 4 work. Direct callers of the Standard `reply()` engine
-are unchanged and are not a Policy entry point.
+bridge has no separate cleanup acknowledgment. Direct callers of the Standard
+`reply()` engine are unchanged and are not a Policy entry point.
 
 UI tests exercise legacy labels, persistence/reopening, stale saves, corrupt
-storage, unavailable Policy, admission rechecks, active and cancelled workers,
+storage, unavailable Policy, submission binding, active and cancelled workers,
 unconfirmed MCP cleanup, sanitized write failures, profile-menu navigation, and
 unchanged unrelated configuration. These use mocked terminal/model/bridge I/O;
 they do not establish real Debian curses/VTE interaction.
 
-**Next: Leg 0 Task 4/4 — request-local mode binding, independent routing,
-cancellation and Standard regression verification.** Do not activate Policy as
-part of the preference UI increment.
+## Immutable binding and routing (Task 4)
+
+`RequestContext(execution_mode='standard')` is now a frozen, identity-based
+dataclass. Its validated mode and owned cancellation Event cannot be reassigned
+or deleted through normal attribute access. Existing `RequestContext()` callers
+retain Standard and the same `cancel()`, `is_cancelled()`, and
+`raise_if_cancelled()` methods. Repeated concurrent cancellation is safe. Mode
+validation imports no Policy, UI, storage, model, or MCP implementation.
+
+`yes_man_ui._begin_request()` holds the navigator activity lock, loads the mode
+document once, resolves and binds its mode to a new context, and registers the
+worker token. The worker captures that exact context with its existing message,
+discovery, approval, and activity state. No continuation reloads the saved mode.
+External writes affect later submissions, never this worker's engine.
+
+`yes_man_execution.execute_request(config, messages, *, context, **capabilities)`
+requires a bound context and checks cancellation before routing and after a
+completed result. Standard calls the original `yes_man.reply()` exactly once,
+passing its original configuration, messages, context, and capability arguments.
+It does not consult Policy or mode storage. All built-in searches, MCP batches,
+manual calls, permissions, approval prompts, continuations, and model calls
+remain owned by that original engine. No new model calls are added.
+
+Policy instead calls `yes_man_execution.policy_reply()`, a separate reserved
+entry point that checks cancellation then raises the fixed message **Policy Mode
+is not yet available for execution.** The UI worker skips Standard-specific MCP
+capability preparation and manual-tool validation for this route. The stub never
+loads credentials, calls a model, connects MCP, prompts approval, or executes a
+tool. Exceptions and cancellation propagate; the router has no catch/fallback,
+retry, or replay path. An explicit new submission is not an automatic retry.
+
+The existing worker completion/identity checks and cancellation mechanisms are
+unchanged. Mode switching remains guarded by active worker tokens and the sticky
+unconfirmed-MCP-cleanup flag. A completed model call cannot clear that flag. A
+failed or cancelled Policy request with no unresolved operation releases its
+token, allowing the user to select Standard immediately without restarting.
+
+Routing tests cover once-only resolution, legacy/explicit Standard dispatch,
+immutable bindings, invalid bindings and storage, saved changes before/during a
+worker, cancellation before/after routing, no fallback/retry on errors, Policy
+isolation, safe switching back, and uncertainty surviving subsequent model work.
+Existing terminal/embedded bridge, batch, approval, search, model protocol, and
+profile regressions provide Standard coverage with mocked model/transport I/O.
+
+Remaining validation/limitations:
+
+- Real Debian curses/VTE typing, selector navigation, Escape during blocking
+  operations, manual tools, and Always Ask approval/denial need independent live
+  validation; tests do not contact real LLMs or execute live modifying tools.
+- Cancellation cannot interrupt an existing blocking network operation or prove
+  remote nonexecution. Cleanup uncertainty still requires a navigator/application
+  restart before mode changes; there is no new cleanup acknowledgment protocol.
+- Embedded IPC owns a separate host-side cancellation context. Only Standard can
+  currently reach that bridge. Any future Policy implementation must explicitly
+  preserve trusted request/mode ownership across IPC and callbacks, reuse central
+  permission enforcement, and independently validate history/approval isolation.
+- Python frozen dataclasses protect normal application attribute access; they
+  are not a sandbox against arbitrary trusted Python code using reflection.
+- The guard is per navigator; file CAS is value-based, not a cross-process request
+  lock or an ABA-detecting journal. An external preference save cannot redirect a
+  running bound context.
+
+**Leg 0: 4/4 tasks implemented, zero remaining, subject to independent validation.**
+Stop here; Policy orchestration is not part of this leg.

@@ -17,6 +17,7 @@ import yes_man_tool_settings
 import navigator_settings
 import yes_man_execution_mode as execution_mode
 import yes_man_execution_mode_store as execution_mode_store
+from yes_man_execution import execute_request, POLICY_UNAVAILABLE
 from yes_man_request import RequestContext, RequestCancelled
 from navigator_input import read_key
 from text_entry import TextField, draw_box, cursor, cells
@@ -27,7 +28,6 @@ from chat_markdown import BOLD, ITALIC, CODE, HEADING, STRIKE, LINK, DisplayLine
 # A separate GUI exit signal avoids relying solely on bytes queued in VTE.
 _exit_requested=threading.Event()
 _exit_handler_installed=False
-POLICY_UNAVAILABLE='Policy Mode not yet available for execution.'
 MODE_CONFIGURATION_ERROR='Execution-mode configuration is invalid or unreadable. No request was started.'
 MODE_BUSY='Cannot change execution mode while a Yes Man request is active.'
 MODE_UNCERTAIN='Cannot change execution mode: MCP cleanup is unconfirmed. Restart Fallout Overlay before changing modes.'
@@ -42,19 +42,15 @@ def _execution_state(nav):
     return state
 
 
-def _standard_preference():
-    try: mode=execution_mode.resolve_mode(execution_mode_store.load())
-    except (OSError,ValueError): raise ValueError(MODE_CONFIGURATION_ERROR) from None
-    if mode!=execution_mode.STANDARD: raise ValueError(POLICY_UNAVAILABLE)
-
-
-def _begin_standard_request(nav):
+def _begin_request(nav):
+    """Resolve storage exactly once at submission and bind the worker context."""
     state=_execution_state(nav)
     with state['lock']:
-        _standard_preference()
+        try: context=RequestContext(execution_mode.resolve_mode(execution_mode_store.load()))
+        except (OSError,ValueError): raise ValueError(MODE_CONFIGURATION_ERROR) from None
         token=object()
         state['active'].add(token)
-    return state,token
+    return state,token,context
 
 
 def configure_execution_mode(nav):
@@ -982,8 +978,6 @@ def _refresh_mcp_response_visibility(transcript):
 
 
 def chat(nav):
-    try: _standard_preference()
-    except ValueError as error: nav.message=str(error); return
     config=yes_man.settings()
     try: yes_man.validate(config)
     except ValueError:
@@ -1112,7 +1106,7 @@ def chat(nav):
                 value=field.value.strip()
                 if not value and selected_tool is not None: value='Run '+tool_label
                 if not value: continue
-                try: mode_state,mode_token=_begin_standard_request(nav)
+                try: mode_state,mode_token,request_context=_begin_request(nav)
                 except ValueError as error: status=str(error); continue
                 manual=deepcopy(selected_tool)
                 if manual is not None: value+='\n[Selected tool: '+tool_label+']'
@@ -1121,7 +1115,6 @@ def chat(nav):
                 pending={'role':'user','content':value}; result=[]; errors=[]; done=threading.Event()
                 activity=queue.SimpleQueue()
                 approvals=queue.SimpleQueue()
-                request_context=RequestContext()
                 # Replace a failed pending message only when explicitly retrying it.
                 if messages and messages[-1]['role']=='user': messages.pop()
                 messages.append(pending)
@@ -1137,7 +1130,7 @@ def chat(nav):
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
-                        if discovery:
+                        if discovery and context.execution_mode==execution_mode.STANDARD:
                             supported=True
                             if os.environ.get('FALLOUT_EMBEDDED_SOCKET'):
                                 from embedded_client import request, mcp_tool_response
@@ -1197,10 +1190,10 @@ def chat(nav):
                                     capabilities={'discovered_by_server':discovered,
                                                   'mcp_response_handler':report_tool}
                         context.raise_if_cancelled()
-                        if manual is not None:
+                        if manual is not None and context.execution_mode==execution_mode.STANDARD:
                             if not capabilities: raise ValueError('Manual tools require a supported MCP response handler. No tool was executed.')
                             capabilities['manual_mcp_call']=manual
-                        response=yes_man.reply(config,messages,context=context,**capabilities)
+                        response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)
                     except RequestCancelled:
