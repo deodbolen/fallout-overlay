@@ -143,3 +143,7 @@ class PolicyRequestState:
                              'current_stage':self._stages[-1]['id'] if self._stages else None,
                              'assigned_role':self._stages[-1]['role'] if self._stages else None,
                              'stages':self._stages})
+
+    def uses_context(self, context):
+        """Identity comparison only; never expose or replace the owned context."""
+        return context is self._context

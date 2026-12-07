@@ -126,8 +126,9 @@ class PolicyDiscoverySession:
         self._max_requests=max_requests
         self._attempts=0
         self._lock=threading.Lock()
+        self._handoff_receipts={}
 
-    def discover(self, user_task, current_discovery_metadata):
+    def discover(self, user_task, current_discovery_metadata, *, state=None):
         """One bounded worker attempt; reject changed metadata before/after I/O."""
         context=self._context
         context.raise_if_cancelled()
@@ -138,6 +139,18 @@ class PolicyDiscoverySession:
             return failure('Policy discovery is already in progress for this request.')
         try:
             context.raise_if_cancelled()
+            stage_snapshot=None
+            if state is not None:
+                from yes_man_policy_state import PolicyRequestState
+                if not isinstance(state,PolicyRequestState) or not state.uses_context(context): raise ValueError
+                stage_snapshot=state.snapshot()
+                stage=stage_snapshot['stages'][-1]
+                if (stage_snapshot['policy_id']!=self._policy['policy_id'] or
+                        stage_snapshot['status']!='pending' or stage['status']!='pending' or
+                        stage['role']!='tool_discovery' or stage['costs']['model_requests']<1 or
+                        stage['costs']['discovery_requests']<1): raise ValueError
+                if any(row['request_id']==stage_snapshot['request_id'] and row['stage_id']==stage['id']
+                       for row in self._handoff_receipts.values()): raise ValueError
             if self._attempts>=self._max_requests:
                 return failure('Policy discovery request budget exhausted. No request was sent.')
             self._attempts+=1
@@ -156,11 +169,74 @@ class PolicyDiscoverySession:
             selection=select_policy_tools(self._registry,names,limit=self._limit)
             if selection!=outcome['selection']: raise ValueError
             context.raise_if_cancelled()
-            return dict(selection,status='success')
+            result=dict(selection,status='success')
+            if state is not None:
+                if state.snapshot()!=stage_snapshot: raise ValueError
+                from uuid import uuid4
+                receipt=uuid4().hex
+                result['discovery_id']=receipt
+                self._handoff_receipts[receipt]={'state':state,'request_id':stage_snapshot['request_id'],
+                    'stage_id':stage_snapshot['current_stage'],'result':deepcopy(result),'consumed':False}
+            return result
         except RequestCancelled:
             raise
         except Exception:
             context.raise_if_cancelled()
             return failure('Policy discovery metadata or configuration is invalid, unavailable, or changed. No retry was attempted.')
+        finally:
+            self._lock.release()
+
+    def handoff(self, state, discovery_result, current_discovery_metadata, *, mcp_calls=1):
+        """Reserve a future execution stage from one proven discovery receipt.
+
+        Requires discover(..., state=state), followed by complete_stage() storing
+        that exact result. Older unbound results fail closed. A receipt is used
+        at most once; no tools/models/approval UI are called. mcp_calls is a
+        trusted application's conservative call reservation, NOT authorization.
+        Returned registry/mapping data stays local; only definitions may later
+        be advertised. Current permissions must still be checked at execution.
+        """
+        context=self._context
+        context.raise_if_cancelled()
+        if not self._lock.acquire(blocking=False):
+            raise ValueError('Policy discovery is still in progress.')
+        try:
+            from yes_man_policy_state import PolicyRequestState
+            from yes_man_policy_planner import dispatch_next_stage
+            if not isinstance(state,PolicyRequestState) or not state.uses_context(context): raise ValueError
+            if type(discovery_result) is not dict: raise ValueError
+            receipt=self._handoff_receipts.get(discovery_result.get('discovery_id'))
+            if (receipt is None or receipt['consumed'] or receipt['state'] is not state or
+                    discovery_result!=receipt['result']): raise ValueError
+            snapshot=state.snapshot()
+            stage=snapshot['stages'][-1]
+            if (snapshot['status']!='pending' or snapshot['request_id']!=receipt['request_id'] or
+                    snapshot['policy_id']!=self._policy['policy_id'] or stage['id']!=receipt['stage_id'] or
+                    stage['status']!='completed' or stage['role']!='tool_discovery' or
+                    stage.get('output')!=receipt['result']): raise ValueError
+            if build_policy_tool_registry(current_discovery_metadata)!=self._registry: raise ValueError
+            names=list(receipt['result']['tool_mapping'])
+            if not names: raise ValueError
+            selection=select_policy_tools(self._registry,names,limit=self._limit)
+            if dict(selection,status='success',discovery_id=discovery_result['discovery_id'])!=receipt['result']:
+                raise ValueError
+            current=resolve_selected_roles(expected_revision=self._policy['revision'],
+                                           expected_policy_revision=self._policy['policy_revision'],
+                                           expected_selection_revision=self._policy['selection_revision'])
+            if current['policy_id']!=snapshot['policy_id']: raise ValueError
+            # Build all owned payloads before committing the single-use receipt.
+            payload={'registry_snapshot':deepcopy(self._registry),**deepcopy(selection),
+                     'execution_authorized':False}
+            context.raise_if_cancelled()
+            receipt['consumed']=True
+            plan=dispatch_next_stage(state,{'request_id':snapshot['request_id'],'stage_id':stage['id'],
+                                           'decision':'tools_selected','mcp_calls':mcp_calls})
+            context.raise_if_cancelled()
+            return dict(payload,stage=plan)
+        except RequestCancelled:
+            raise
+        except Exception:
+            context.raise_if_cancelled()
+            raise ValueError('Policy discovery handoff is unproven, stale, already used, or exceeds its budget.') from None
         finally:
             self._lock.release()
