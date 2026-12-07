@@ -142,9 +142,11 @@ class McpChainingTests(unittest.TestCase):
         result=self.run_chain('responses','OpenAI compatible',['list_profiles'],force_batch=True)
         self.assertIsNone(result.error)
         self.assertEqual([call['name'] for call in result.calls],['list_profiles','list_series'])
-        result=self.run_chain('responses','OpenAI compatible',['list_profiles','list_series','list_episodes','create_playlist'])
-        self.assertIn('No model continuation remains',str(result.error))
-        self.assertEqual(len(result.calls),3)
+        result=self.run_chain('responses','OpenAI compatible',[
+            'list_profiles','list_series','list_episodes','list_profiles','list_series','create_playlist'])
+        self.assertIn('final request is answer-only',str(result.error))
+        self.assertEqual(len(result.payloads),6)
+        self.assertEqual(len(result.calls),5)
         self.assertEqual(result.prompts,[])
 
 
