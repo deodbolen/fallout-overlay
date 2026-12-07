@@ -59,9 +59,10 @@ def list_policies():
 
 
 def binding_candidates():
-    """Safe labels/proof only for an explicit user-selected binding operation."""
+    """Saved profile choices; only immutable record evidence permits binding."""
     with identities._snapshot() as (_, source, registry, revision):
         rows=[]
+        verified={row['record_id']:row for row in identities._catalog_records(source,registry)}
         for name, record in sorted(source.get('profiles', {}).items()):
             if type(record) is not dict: continue
             try: identities._name(name)
@@ -71,7 +72,9 @@ def binding_candidates():
                           record_id is not None and row.get('record_id')==record_id]
             marker=record.get(identities.profile_store.BINDING_FIELD)
             reason=None
-            if marker is not None: reason='Already bound or requires explicit binding recovery'
+            if record_id is None: reason='Legacy profile has no immutable record identity; unavailable for policy assignment'
+            elif record_id in verified: pass
+            elif marker is not None: reason='Unresolved binding; explicit recovery required'
             elif reservations and not (len(reservations)==1 and reservations[0]['state']=='pending'):
                 reason='Unavailable identity; binding recovery required'
             rows.append({'display_name':name,'record_id':record_id,'unavailable':reason})
@@ -79,13 +82,12 @@ def binding_candidates():
 
 
 def bind_saved_connection(candidate, *, expected_revision):
-    """Explicitly identify/reserve/bind one guarded saved record; never guess continuity.
+    """Reuse or bind the exact selected immutable record; never guess continuity.
 
     Each stage uses existing lifecycle guards. A partial failure leaves the
     existing pending/preparing state for recovery, never an automatic retry.
     Historical name-only reservations are never promoted.
     """
-    import yes_man
     with identities._snapshot(expected_revision) as (_, source, registry, revision):
         if type(candidate) is not dict or candidate.get('unavailable') is not None:
             raise ValueError('Saved connection cannot be bound.')
@@ -94,13 +96,13 @@ def bind_saved_connection(candidate, *, expected_revision):
         if type(record) is not dict or record.get(identities.profile_store.IDENTITY_FIELD)!=candidate.get('record_id'):
             raise ValueError('Saved connection changed; reopen binding selection.')
         record_id=candidate.get('record_id')
-    if record_id is None:
-        record_id=yes_man.identify_profile(name,expected=revision['profiles'])
-        # This ID was created by the guarded explicit identify operation, not
-        # inferred from the current display name after an intervening edit.
-        with identities._snapshot() as (_, source, registry, revision):
-            current_name,_=identities._record(source,record_id)
-            if current_name!=name: raise ValueError('Saved connection changed; reopen binding selection.')
+        identities._identity(record_id)
+        current_name,_=identities._record(source,record_id)
+        if current_name!=name: raise ValueError('Saved connection changed; reopen selection.')
+        catalog=identities._catalog_records(source,registry)
+        existing=next((row for row in catalog if row['record_id']==record_id),None)
+        if existing is not None:
+            return {'id':existing['id'],'connections':catalog,'revision':dict(revision)}
     with identities._snapshot(revision) as (_, source, registry, revision):
         current_name,_=identities._record(source,record_id)
         if current_name!=name: raise ValueError('Saved connection changed; reopen binding selection.')
@@ -115,7 +117,11 @@ def bind_saved_connection(candidate, *, expected_revision):
         raise ValueError('Saved connection requires binding recovery.')
     identities.bind(pending[0]['id'],expected_revision=registry_revision,
                     expected_profile_revision=revision['profiles'])
-    return identities.catalog()
+    catalog=identities.catalog()
+    matches=[row for row in catalog['connections'] if row['record_id']==record_id]
+    if len(matches)!=1 or matches[0]['id']!=pending[0]['id']:
+        raise ValueError('Selected connection binding is unavailable.')
+    return dict(catalog,id=matches[0]['id'])
 
 
 def create(policy, *, expected_revision, expected_catalog_revision=None):
