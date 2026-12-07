@@ -68,6 +68,14 @@ def _recoverable_binding(record, reservations):
             {'identity_id':row['id'],'nonce':row['nonce']})
 
 
+def _legacy_identifiable(name,record,registry):
+    # A current user-selected legacy record may acquire a NEW identity. Never
+    # attach proof to a historical reservation selected by its display label.
+    return (identities.profile_store.IDENTITY_FIELD not in record and
+            identities.profile_store.BINDING_FIELD not in record and
+            not any(row['display_name']==name for row in registry['identities']))
+
+
 def binding_candidates():
     """Saved profile choices; only immutable record evidence permits binding."""
     with identities._snapshot() as (_, source, registry, revision):
@@ -82,7 +90,9 @@ def binding_candidates():
                           record_id is not None and row.get('record_id')==record_id]
             marker=record.get(identities.profile_store.BINDING_FIELD)
             reason=None
-            if record_id is None: reason='Legacy profile has no immutable record identity; unavailable for policy assignment'
+            if record_id is None:
+                if not _legacy_identifiable(name,record,registry):
+                    reason='Legacy profile has conflicting identity evidence; unavailable for policy assignment'
             elif record_id in verified: pass
             elif _recoverable_binding(record,reservations): pass
             elif marker is not None: reason='Unresolved binding; explicit recovery required'
@@ -100,6 +110,25 @@ def bind_saved_connection(candidate, *, expected_revision):
     Verified identities are connection-owned and reusable, independent of policy
     save/cancel. Historical name-only reservations are never promoted.
     """
+    if type(candidate) is dict and candidate.get('record_id') is None:
+        # The exact displayed file revision protects the explicit selection;
+        # names locate that snapshot's record, never infer historical identity.
+        with identities._snapshot(expected_revision) as (_, source, registry, revision):
+            name=identities._name(candidate.get('display_name'))
+            record=source.get('profiles',{}).get(name)
+            if (candidate.get('unavailable') is not None or type(record) is not dict or
+                    not _legacy_identifiable(name,record,registry)):
+                raise ValueError('Legacy saved connection is unavailable or ambiguous.')
+        import yes_man
+        record_id=yes_man.identify_profile(name,expected=revision['profiles'])
+        with identities._snapshot() as (_, source, registry, identified_revision):
+            if registry['revision']!=revision['registry']:
+                raise ValueError('Connection identities changed; reopen selection.')
+            current_name,_=identities._record(source,record_id)
+            if current_name!=name:
+                raise ValueError('Selected connection changed; reopen selection.')
+        return bind_saved_connection({'display_name':name,'record_id':record_id,'unavailable':None},
+                                     expected_revision=identified_revision)
     with identities._snapshot(expected_revision) as (directory, source, registry, revision):
         if type(candidate) is not dict or candidate.get('unavailable') is not None:
             raise ValueError('Saved connection cannot be bound.')
