@@ -29,7 +29,8 @@ class IdentityLifecycleAuditTests(unittest.TestCase):
         copied = self.reserve('Copy', revision=1)
         self.assertNotEqual(copied, original)
         saved = yes_man._profile_document()['profiles']
-        self.assertEqual({key: saved['One'][key] for key in yes_man.CONNECTION_FIELDS}, saved['Copy'])
+        self.assertEqual({key: saved['One'][key] for key in yes_man.CONNECTION_FIELDS},
+                         {key: saved['Copy'][key] for key in yes_man.CONNECTION_FIELDS})
         self.assertNotIn('id', saved['Copy'])
         self.assert_unavailable(original)
         self.assert_unavailable(copied)

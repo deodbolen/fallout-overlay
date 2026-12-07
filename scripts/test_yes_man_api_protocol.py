@@ -48,6 +48,7 @@ class ApiProtocolTests(unittest.TestCase):
         tools_path = self.directory / 'yes-man-tools.json'
         tools_path.write_text('{"search_enabled":false,"search_url":"http://localhost:8888"}')
         tools_before = tools_path.read_bytes()
+        record_id=None
         for protocol in ('responses', 'chat_completions'):
             exists='Lab' in yes_man.profiles()
             yes_man.save_profile('Lab', dict(self.legacy, api_protocol=protocol), overwrite=exists,
@@ -55,7 +56,9 @@ class ApiProtocolTests(unittest.TestCase):
             selected = yes_man.select_profile('Lab')
             self.assertEqual(selected['api_protocol'], protocol)
             stored = json.loads(self.path.read_text())['profiles']['Lab']
-            self.assertEqual(stored, dict(self.legacy, api_protocol=protocol))
+            self.assertEqual({key:stored[key] for key in yes_man.CONNECTION_FIELDS}, dict(self.legacy, api_protocol=protocol))
+            if record_id is None: record_id=stored['_llm_id']
+            self.assertEqual(stored['_llm_id'],record_id)
             self.assertEqual(mcp_path.read_bytes(), sentinel)
             self.assertEqual(tools_path.read_bytes(), tools_before)
 

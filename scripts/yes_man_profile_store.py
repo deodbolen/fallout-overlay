@@ -1,14 +1,50 @@
-"""Shared single-file profile transactions; no identity or Policy activation."""
+"""Shared profile transactions and record IDs; no policy binding/activation."""
 from contextlib import contextmanager
 import fcntl
 import json
 import os
+import re
 import stat
+import uuid
 
 UNSET = object()
 MISSING = ('missing',)
 CONFLICT = 'LLM profiles changed; reload before saving.'
 REVISION_FIELD = '_profile_revision'
+IDENTITY_FIELD = '_llm_id'
+RETIRED_FIELD = '_retired_llm_ids'
+_IDENTITY = re.compile(r'llm_[0-9a-f]{32}')
+
+
+def _identity(value):
+    if type(value) is not str or _IDENTITY.fullmatch(value) is None:
+        raise ValueError('Invalid LLM profile identity metadata.')
+    return value
+
+
+def validate_identities(document):
+    """Reject malformed, duplicate, or retired live IDs; legacy absence is valid."""
+    retired = document.get(RETIRED_FIELD, [])
+    if type(retired) is not list: raise ValueError('Invalid retired LLM profile identities.')
+    seen = set()
+    for value in retired:
+        identifier = _identity(value)
+        if identifier in seen: raise ValueError('Duplicate retired LLM profile identity.')
+        seen.add(identifier)
+    for record in document.get('profiles', {}).values():
+        if type(record) is dict and IDENTITY_FIELD in record:
+            identifier = _identity(record[IDENTITY_FIELD])
+            if identifier in seen: raise ValueError('Duplicate or retired LLM profile identity.')
+            seen.add(identifier)
+    return seen
+
+
+def new_identity(document):
+    """Allocate only within the guarded create/identify transaction; never retry."""
+    used = validate_identities(document)
+    identifier = _identity('llm_'+uuid.uuid4().hex)
+    if identifier in used: raise ValueError('LLM profile identity collision; no change was saved.')
+    return identifier
 
 
 class ProfileConfig(dict):
@@ -38,11 +74,18 @@ def read(directory):
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode): raise ValueError
-            document = json.loads(stream.read().decode('utf-8'))
+            def pairs(items):
+                result = {}
+                for key, value in items:
+                    if key in result: raise ValueError
+                    result[key] = value
+                return result
+            document = json.loads(stream.read().decode('utf-8'), object_pairs_hook=pairs)
         if type(document) is not dict or type(document.get('profiles', {})) is not dict:
             raise ValueError
         counter = document.get(REVISION_FIELD, 0)
         if type(counter) is not int or counter < 0: raise ValueError
+        validate_identities(document)
         revision = (counter, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
         return document, revision
     except (ValueError, UnicodeError, RecursionError):
@@ -74,6 +117,7 @@ def mutate(directory, change, *, expected=UNSET, require_expected=False, writer)
                 (expected is not UNSET and expected != revision)):
             raise ValueError(CONFLICT)
         change(document)
+        validate_identities(document)
         document[REVISION_FIELD] = document.get(REVISION_FIELD, 0)+1
         writer(directory/'yes-man.json', document)
         _, committed_revision = read(directory)

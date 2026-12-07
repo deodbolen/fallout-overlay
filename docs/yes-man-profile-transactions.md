@@ -1,5 +1,10 @@
 # Identity migration Task 1/4 — shared profile transactions
 
+Update: [Migration Task 2](yes-man-record-identities.md) adds guarded per-record
+IDs and retirement metadata to this transaction boundary. Its known `_llm_id`
+field is preserved by edits; arbitrary unknown per-record fields still follow
+the existing whitelist behavior. Policy binding remains gated for Task 3.
+
 This increment addresses the lost-update/profile-resurrection findings from
 [the lifecycle audit](yes-man-identity-lifecycle-audit.md). It does **not** bind
 identities, activate pending reservations, or enable Policy execution. Leg 1

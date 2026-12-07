@@ -1,8 +1,9 @@
 """Pending stable-ID reservations, NOT production connection bindings.
 
-Current profile writers cannot preserve identity across all mutations. Until
-that lifecycle is integrated, every reservation is unavailable for resolution
-and the usable policy catalog is empty. Names are descriptive metadata only.
+Saved records now have guarded identity metadata, but verified registry binding
+and interruption recovery are not implemented. Every reservation remains
+unavailable for resolution and the usable policy catalog is empty. Labels alone
+cannot prove the historical record selected for an old pending reservation.
 No Standard profile is written; no credentials or connection hashes are stored.
 """
 from contextlib import contextmanager

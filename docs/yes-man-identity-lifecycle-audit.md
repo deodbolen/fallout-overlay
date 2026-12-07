@@ -7,6 +7,11 @@ The writer inventory and reproductions below describe the historical audited
 baseline. Identity lifecycle/binding and cross-file recovery remain blocked;
 Leg 1 is still not complete.
 
+[Migration Task 2](yes-man-record-identities.md) now preserves recognized record
+IDs through edit/rename/selection and retires them on deletion. Historical pending
+reservations still cannot prove their original record; verified registry binding
+and interrupted-write recovery remain Task 3 work.
+
 **Status: blocked; Leg 1 is not complete.** No production identity resolution
 was enabled. The safe improvement in this increment is executable audit/guard
 coverage and a staged migration plan, with no application behavior changes.

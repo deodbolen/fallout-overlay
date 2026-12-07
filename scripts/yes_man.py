@@ -106,7 +106,15 @@ def save_profile(name,config,*,overwrite=False,expected=profile_store.UNSET):
             if expected is profile_store.UNSET: raise ValueError(profile_store.CONFLICT)
             if name not in saved: raise ValueError('Profile is no longer available.')
         elif name in saved: raise ValueError('Profile already exists.')
-        saved[name]=config
+        record=dict(config)
+        if overwrite:
+            # The current locked record is authoritative, never the input's ID.
+            if type(saved[name]) is dict and profile_store.IDENTITY_FIELD in saved[name]:
+                record[profile_store.IDENTITY_FIELD]=saved[name][profile_store.IDENTITY_FIELD]
+        else:
+            # A copy/new-name save is a new record even with identical contents.
+            record[profile_store.IDENTITY_FIELD]=profile_store.new_identity(document)
+        saved[name]=record
         document.update(config)
         document['active_profile']=name
     profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
@@ -145,9 +153,33 @@ def delete_profile(name,*,expected):
     def change(document):
         saved=document.get('profiles',{})
         if name not in saved: raise ValueError('Profile is no longer available.')
+        record=saved[name]
+        if type(record) is dict and profile_store.IDENTITY_FIELD in record:
+            retired=document.setdefault(profile_store.RETIRED_FIELD,[])
+            retired.append(record[profile_store.IDENTITY_FIELD])
+            retired.sort()
         del saved[name]
         if document.get('active_profile')==name: document['active_profile']=''
     profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
+
+
+def identify_profile(name,*,expected):
+    """Explicitly identify the current saved record, not a historical reservation.
+
+    Legacy records remain unbound until this guarded operator-selected action.
+    This returns only the new opaque record ID; policy resolution stays gated.
+    """
+    if expected is profile_store.UNSET: raise ValueError(profile_store.CONFLICT)
+    def change(document):
+        saved=document.get('profiles',{})
+        if name not in saved or type(saved[name]) is not dict:
+            raise ValueError('Profile is no longer available.')
+        _connection_settings(saved[name])
+        if profile_store.IDENTITY_FIELD in saved[name]:
+            raise ValueError('Profile already has an immutable identity.')
+        saved[name][profile_store.IDENTITY_FIELD]=profile_store.new_identity(document)
+    document,_=profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
+    return document['profiles'][name][profile_store.IDENTITY_FIELD]
 
 
 

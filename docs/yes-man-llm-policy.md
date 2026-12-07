@@ -9,6 +9,11 @@ transaction gap, and proposed smaller atomic migration tasks.
 shared profile transactions and stale-edit guards. Pending identity activation
 and verified binding remain deferred; this does not complete Leg 1.
 
+[Identity Migration Task 2](yes-man-record-identities.md) adds immutable saved-record
+IDs and retirement history. These are not yet usable catalog bindings; Policy
+execution and historical pending reservations remain unavailable until verified
+binding and recovery are implemented in Task 3.
+
 `scripts/yes_man_llm_policy.py` is a pure reference-only schema. It is not loaded
 by the application. Standard execution, profile selection, MCP authorization,
 cancellation, and the unavailable Policy execution route remain unchanged.
