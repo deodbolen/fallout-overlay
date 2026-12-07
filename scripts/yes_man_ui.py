@@ -121,6 +121,29 @@ def _policy_details(nav,policy,connections):
         elif key==curses.KEY_NPAGE: offset+=visible
 
 
+def _policy_bind_connection(nav):
+    from yes_man_llm_policy_management import binding_candidates, bind_saved_connection
+    try:
+        snapshot=binding_candidates()
+        rows=snapshot['connections']
+        labels=[safe_text(row['display_name']+(' [Unavailable]' if row['unavailable'] else '')) for row in rows]
+        choice=nav.menu('LLM POLICY // BIND SAVED CONNECTION',labels+['Cancel'],
+                        detail='Select a saved profile explicitly. Binding does not select or execute a model.')
+        if choice is None or choice==len(rows): return None
+        row=rows[choice]
+        if row['unavailable']:
+            nav.menu('CONNECTION UNAVAILABLE',['Back'],detail=row['unavailable'])
+            return None
+        confirm=nav.menu('BIND SAVED CONNECTION', ['Cancel','Bind this saved connection'],
+                         detail=safe_text(row['display_name'])+' // Creates a verified stable policy reference only.')
+        if confirm!=1: return None
+        return bind_saved_connection(row,expected_revision=snapshot['revision'])
+    except (OSError,ValueError,TypeError,KeyError,RecursionError):
+        nav.menu('BINDING NOT COMPLETED',['Back'],
+                 detail='Connection changed, is unavailable, or storage failed. No substitution. Interrupted bindings require recovery.')
+        return None
+
+
 def _policy_editor(nav,view,policy=None):
     """Edit reference-only data against the exact displayed store/catalog revisions."""
     from uuid import uuid4
@@ -173,10 +196,20 @@ def _policy_editor(nav,view,policy=None):
             rows=list(connections.values())
             options=(['Inherit Default'] if optional else [])
             options.extend(safe_text(row['display_name']+' ['+row['id']+']') for row in rows)
+            bind_index=len(options)
+            options.append('Bind Saved Connection...')
             options.append('Cancel')
             selected=nav.menu('LLM POLICY // CONNECTION',options,
-                              detail='Only verified saved connections. No automatic substitutions.')
+                              detail=('Only verified connections. Bind a saved profile explicitly if it is missing.'
+                                      if rows else 'No verified connections. Use Bind Saved Connection to establish an identity.'))
             if selected is None or selected==len(options)-1: continue
+            if selected==bind_index:
+                catalog=_policy_bind_connection(nav)
+                if catalog is not None:
+                    connections={row['id']:row for row in catalog['connections']}
+                    view=dict(view,connections=catalog['connections'],catalog_revision=catalog['revision'])
+                    message='Binding completed. Choose the connection explicitly; no assignment was changed.'
+                continue
             if optional and selected==0: draft['roles'].pop(action,None)
             else:
                 reference=rows[selected-int(optional)]['id']

@@ -58,6 +58,66 @@ def list_policies():
             return _result(store._read(directory, identifiers, allow_unavailable=True), connections, revision)
 
 
+def binding_candidates():
+    """Safe labels/proof only for an explicit user-selected binding operation."""
+    with identities._snapshot() as (_, source, registry, revision):
+        rows=[]
+        for name, record in sorted(source.get('profiles', {}).items()):
+            if type(record) is not dict: continue
+            try: identities._name(name)
+            except ValueError: continue
+            record_id=record.get(identities.profile_store.IDENTITY_FIELD)
+            reservations=[row for row in registry['identities'] if
+                          record_id is not None and row.get('record_id')==record_id]
+            marker=record.get(identities.profile_store.BINDING_FIELD)
+            reason=None
+            if marker is not None: reason='Already bound or requires explicit binding recovery'
+            elif reservations and not (len(reservations)==1 and reservations[0]['state']=='pending'):
+                reason='Unavailable identity; binding recovery required'
+            rows.append({'display_name':name,'record_id':record_id,'unavailable':reason})
+        return {'revision':dict(revision),'connections':rows}
+
+
+def bind_saved_connection(candidate, *, expected_revision):
+    """Explicitly identify/reserve/bind one guarded saved record; never guess continuity.
+
+    Each stage uses existing lifecycle guards. A partial failure leaves the
+    existing pending/preparing state for recovery, never an automatic retry.
+    Historical name-only reservations are never promoted.
+    """
+    import yes_man
+    with identities._snapshot(expected_revision) as (_, source, registry, revision):
+        if type(candidate) is not dict or candidate.get('unavailable') is not None:
+            raise ValueError('Saved connection cannot be bound.')
+        name=identities._name(candidate.get('display_name'))
+        record=source.get('profiles',{}).get(name)
+        if type(record) is not dict or record.get(identities.profile_store.IDENTITY_FIELD)!=candidate.get('record_id'):
+            raise ValueError('Saved connection changed; reopen binding selection.')
+        record_id=candidate.get('record_id')
+    if record_id is None:
+        record_id=yes_man.identify_profile(name,expected=revision['profiles'])
+        # This ID was created by the guarded explicit identify operation, not
+        # inferred from the current display name after an intervening edit.
+        with identities._snapshot() as (_, source, registry, revision):
+            current_name,_=identities._record(source,record_id)
+            if current_name!=name: raise ValueError('Saved connection changed; reopen binding selection.')
+    with identities._snapshot(revision) as (_, source, registry, revision):
+        current_name,_=identities._record(source,record_id)
+        if current_name!=name: raise ValueError('Saved connection changed; reopen binding selection.')
+        pending=[row for row in registry['identities'] if row.get('record_id')==record_id]
+    if not pending:
+        reserved=identities.reserve(name,expected_revision=revision['registry'],
+                                    expected_profile_revision=revision['profiles'])
+        pending=[row for row in reserved['identities'] if row.get('record_id')==record_id]
+        registry_revision=reserved['revision']
+    else: registry_revision=revision['registry']
+    if len(pending)!=1 or pending[0]['state']!='pending':
+        raise ValueError('Saved connection requires binding recovery.')
+    identities.bind(pending[0]['id'],expected_revision=registry_revision,
+                    expected_profile_revision=revision['profiles'])
+    return identities.catalog()
+
+
 def create(policy, *, expected_revision, expected_catalog_revision=None):
     """Create one explicit version-1 policy and return the new management view.
 
