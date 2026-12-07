@@ -1,7 +1,7 @@
 """Reproduce lifecycle blockers and verify the pending gate survives them.
 
-These tests intentionally establish what the EXISTING writers do, including
-lost updates. They do not claim production binding or transactional recovery.
+The lost-update reproductions now assert guarded rejection. They do not claim
+production binding or cross-file transactional recovery.
 All files are temporary; no model, GUI, or live tool operation is performed.
 """
 from copy import deepcopy
@@ -53,7 +53,7 @@ class IdentityLifecycleAuditTests(unittest.TestCase):
         identifier = self.reserve()
         before = self.path.read_bytes()
         original_profiles = deepcopy(yes_man._profile_document()['profiles'])
-        yes_man.save(dict(self.connection, model='Unnamed connection'))
+        yes_man.save(dict(self.connection, model='Unnamed connection'), expected=yes_man.profile_snapshot()[1])
         self.assertEqual(yes_man.active_profile(), '')
         self.assertEqual(yes_man.settings()['model'], 'Unnamed connection')
         self.assertEqual(yes_man._profile_document()['profiles'], original_profiles)
@@ -68,46 +68,33 @@ class IdentityLifecycleAuditTests(unittest.TestCase):
         document = yes_man._profile_document()
         document['profiles']['One']['_audit_identity_marker'] = identifier
         self.source.write_text(json.dumps(document))
-        yes_man.save_profile('One', dict(self.connection, model='Edited'), overwrite=True)
+        yes_man.save_profile('One', dict(self.connection, model='Edited'), overwrite=True,
+                             expected=yes_man.profile_snapshot()[1])
         self.assertNotIn('_audit_identity_marker', yes_man._profile_document()['profiles']['One'])
         self.assert_unavailable(identifier)
 
-    def test_all_three_writers_can_overwrite_an_intervening_profile_edit(self):
+    def test_all_three_writers_reject_snapshots_stale_before_transaction(self):
         identifier = self.reserve()
-        atomic = yes_man.atomic_json
-        writers = {
-            'create-or-overwrite': lambda: yes_man.save_profile('New', dict(self.connection)),
-            'unnamed-save': lambda: yes_man.save(dict(self.connection, model='Unnamed')),
-            'selection': lambda: yes_man.select_profile('One'),
-        }
-        for label, writer in writers.items():
+        for label in ('create-or-overwrite', 'unnamed-save', 'selection'):
             with self.subTest(writer=label):
                 self.source.write_text(json.dumps(self.document))
-                observed = []
-                def intervening_edit(path, snapshot):
-                    # Deterministically enter the read -> atomic replace window.
-                    with patch.object(yes_man, 'atomic_json', atomic):
-                        yes_man.save_profile('Two', dict(self.connection, model='Concurrent edit'), overwrite=True)
-                    observed.append(yes_man._profile_document()['profiles']['Two']['model'])
-                    atomic(path, snapshot)
-                with patch.object(yes_man, 'atomic_json', side_effect=intervening_edit): writer()
-                self.assertEqual(observed, ['Concurrent edit'])
-                # This is the demonstrated defect, not a desired binding rule.
-                self.assertEqual(yes_man._profile_document()['profiles']['Two']['model'], self.connection['model'])
+                stale=yes_man.profile_snapshot()[1]
+                yes_man.save_profile('Two', dict(self.connection, model='Concurrent edit'), overwrite=True,expected=stale)
+                writers = {
+                    'create-or-overwrite': lambda: yes_man.save_profile('New', dict(self.connection),expected=stale),
+                    'unnamed-save': lambda: yes_man.save(dict(self.connection, model='Unnamed'),expected=stale),
+                    'selection': lambda: yes_man.select_profile('One',expected=stale),
+                }
+                with self.assertRaisesRegex(ValueError,'changed; reload'): writers[label]()
+                self.assertEqual(yes_man._profile_document()['profiles']['Two']['model'], 'Concurrent edit')
                 self.assert_unavailable(identifier)
 
-    def test_stale_selection_can_restore_a_deleted_record_but_not_bind_it(self):
+    def test_stale_selection_cannot_restore_a_deleted_record(self):
         identifier = self.reserve()
-        atomic = yes_man.atomic_json
-        def delete_before_replace(path, snapshot):
-            latest = yes_man._profile_document()
-            del latest['profiles']['Two']
-            self.source.write_text(json.dumps(latest))
-            self.assertNotIn('Two', yes_man._profile_document()['profiles'])
-            atomic(path, snapshot)
-        with patch.object(yes_man, 'atomic_json', side_effect=delete_before_replace):
-            yes_man.select_profile('One')
-        self.assertIn('Two', yes_man._profile_document()['profiles'])
+        stale=yes_man.profile_snapshot()[1]
+        yes_man.delete_profile('Two',expected=stale)
+        with self.assertRaisesRegex(ValueError,'changed; reload'): yes_man.select_profile('One',expected=stale)
+        self.assertNotIn('Two', yes_man._profile_document()['profiles'])
         self.assert_unavailable(identifier)
 
     def test_external_rename_delete_and_same_name_restore_do_not_resolve(self):
@@ -129,7 +116,8 @@ class IdentityLifecycleAuditTests(unittest.TestCase):
         registry_before = self.path.read_bytes()
         with patch.object(yes_man, 'atomic_json', side_effect=OSError('Injected failure')):
             with self.assertRaises(OSError):
-                yes_man.save_profile('One', dict(self.connection, model='Changed'), overwrite=True)
+                yes_man.save_profile('One', dict(self.connection, model='Changed'), overwrite=True,
+                                     expected=yes_man.profile_snapshot()[1])
         self.assertEqual(self.source.read_bytes(), source_before)
         self.assertEqual(self.path.read_bytes(), registry_before)
         self.assert_unavailable(identifier)
@@ -137,7 +125,8 @@ class IdentityLifecycleAuditTests(unittest.TestCase):
     def test_profile_write_committed_then_registry_write_fails(self):
         identifier = self.reserve()
         registry_before = self.path.read_bytes()
-        yes_man.save_profile('One', dict(self.connection, model='Committed edit'), overwrite=True)
+        yes_man.save_profile('One', dict(self.connection, model='Committed edit'), overwrite=True,
+                             expected=yes_man.profile_snapshot()[1])
         source_after = self.source.read_bytes()
         with patch.object(identity, 'atomic_json', side_effect=OSError('Injected failure')):
             with self.assertRaises(ValueError): self.reserve('Two', revision=1)

@@ -107,7 +107,7 @@ class LlmIdentityTests(unittest.TestCase):
         changed['profiles'].pop('Renamed')
         self.source.write_text(json.dumps(changed))
         with self.assertRaises(ValueError): identity.resolve(identifier)
-        yes_man.save_profile('One', dict(self.connection, model='Replacement'), overwrite=True)
+        yes_man.save_profile('One', dict(self.connection, model='Replacement'))
         with self.assertRaises(ValueError): identity.resolve(identifier)
         with self.assertRaisesRegex(ValueError, 'already exists'): self.reserve(revision=1)
         self.assertEqual(identity.available_ids(), [])
@@ -116,7 +116,8 @@ class LlmIdentityTests(unittest.TestCase):
     def test_mutation_between_observation_and_registry_commit_cannot_create_binding(self):
         atomic = identity.atomic_json
         def racing_write(path, document):
-            yes_man.save_profile('One', dict(self.connection, model='Concurrent replacement'), overwrite=True)
+            yes_man.save_profile('One', dict(self.connection, model='Concurrent replacement'), overwrite=True,
+                                 expected=yes_man.profile_snapshot()[1])
             atomic(path, document)
         with patch.object(identity, 'atomic_json', side_effect=racing_write): identifier = self.reserve()
         self.assertEqual(yes_man.settings()['model'], 'Concurrent replacement')

@@ -49,7 +49,9 @@ class ApiProtocolTests(unittest.TestCase):
         tools_path.write_text('{"search_enabled":false,"search_url":"http://localhost:8888"}')
         tools_before = tools_path.read_bytes()
         for protocol in ('responses', 'chat_completions'):
-            yes_man.save_profile('Lab', dict(self.legacy, api_protocol=protocol), overwrite=True)
+            exists='Lab' in yes_man.profiles()
+            yes_man.save_profile('Lab', dict(self.legacy, api_protocol=protocol), overwrite=exists,
+                                 expected=yes_man.profile_snapshot()[1])
             selected = yes_man.select_profile('Lab')
             self.assertEqual(selected['api_protocol'], protocol)
             stored = json.loads(self.path.read_text())['profiles']['Lab']

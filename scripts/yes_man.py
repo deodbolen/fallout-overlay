@@ -11,6 +11,7 @@ from yes_man_request import RequestContext
 from yes_man_tools import ToolRegistry
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN, LEGACY_MCP_TOOL_ALIAS_PATTERN
 import yes_man_tool_settings
+import yes_man_profile_store as profile_store
 
 APP={'name':'Yes Man','path':'builtin:yes-man','builtin':'yes-man','terminal':True,'exec':''}
 DEFAULT={'protocol':'OpenAI compatible','api_protocol':'chat_completions','url':'http://localhost:11434/v1','model':'','api_key':'','verify_tls':True,'search_enabled':True,'search_url':'http://127.0.0.1:8888'}
@@ -20,11 +21,11 @@ SYSTEM=Path(__file__).with_name('yes_man_prompt.txt').read_text(encoding='utf-8'
 
 def settings():
     try:
-        data=json.loads((config_dir()/'yes-man.json').read_text())
+        data,revision=profile_store.read(config_dir())
         result={key:data.get(key,value) if isinstance(data.get(key,value),type(value)) else value for key,value in DEFAULT.items()}
-    except (OSError,ValueError,AttributeError): result=dict(DEFAULT)
+    except (OSError,ValueError,AttributeError): result=dict(DEFAULT); revision=profile_store.UNSET
     result.update(yes_man_tool_settings.settings())
-    return result
+    return profile_store.ProfileConfig(result,revision)
 
 
 def validate(config):
@@ -47,12 +48,22 @@ def validate(config):
 
 
 def _profile_document():
-    path=config_dir()/'yes-man.json'
-    try: document=json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError: return {}
-    if not isinstance(document,dict) or not isinstance(document.get('profiles',{}),dict):
-        raise ValueError('Invalid Yes Man configuration file.')
-    return document
+    return profile_store.read(config_dir())[0]
+
+
+def profile_snapshot():
+    """Return a consistent raw document/revision for trusted editors only."""
+    return profile_store.read(config_dir())
+
+
+def profile_editor_state():
+    """Return settings, active name, and revision from one file snapshot."""
+    document,revision=profile_snapshot()
+    config={key:document.get(key,value) if isinstance(document.get(key,value),type(value)) else value
+            for key,value in DEFAULT.items()}
+    config.update(yes_man_tool_settings.settings())
+    name=document.get('active_profile','')
+    return profile_store.ProfileConfig(config,revision),name if name in document.get('profiles',{}) else '',revision
 
 
 def profiles():
@@ -71,40 +82,72 @@ def _connection_settings(config):
     return {key:validated[key] for key in CONNECTION_FIELDS}
 
 
-def save(config):
+def save(config,*,expected=profile_store.UNSET):
+    if expected is profile_store.UNSET: expected=getattr(config,'revision',profile_store.UNSET)
     config=_connection_settings(config)
-    document=_profile_document()
-    document.update(config)
-    active=document.get('active_profile','')
-    selected=document.get('profiles',{}).get(active)
-    if selected is None or _connection_settings(selected)!=config: document['active_profile']=''
-    atomic_json(config_dir()/'yes-man.json',document)
+    def change(document):
+        document.update(config)
+        active=document.get('active_profile','')
+        selected=document.get('profiles',{}).get(active)
+        if selected is None or _connection_settings(selected)!=config: document['active_profile']=''
+    profile_store.mutate(config_dir(),change,expected=expected,require_expected=True,writer=atomic_json)
 
 
-def save_profile(name,config,*,overwrite=False):
+def save_profile(name,config,*,overwrite=False,expected=profile_store.UNSET):
     if not isinstance(name,str): raise ValueError('Enter a profile name.')
     name=name.strip()
     if not name or len(name)>64 or not all(char.isprintable() for char in name):
         raise ValueError('Use a profile name of 1–64 printable characters.')
+    if overwrite and expected is profile_store.UNSET: expected=getattr(config,'revision',profile_store.UNSET)
     config=_connection_settings(config)
-    document=_profile_document()
-    saved=document.setdefault('profiles',{})
-    if name in saved and not overwrite: raise ValueError('Profile already exists.')
-    saved[name]=config
-    document.update(config)
-    document['active_profile']=name
-    atomic_json(config_dir()/'yes-man.json',document)
+    def change(document):
+        saved=document.setdefault('profiles',{})
+        if overwrite:
+            if expected is profile_store.UNSET: raise ValueError(profile_store.CONFLICT)
+            if name not in saved: raise ValueError('Profile is no longer available.')
+        elif name in saved: raise ValueError('Profile already exists.')
+        saved[name]=config
+        document.update(config)
+        document['active_profile']=name
+    profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
 
 
-def select_profile(name):
-    document=_profile_document()
-    saved=document.get('profiles',{})
-    if name not in saved: raise ValueError('Profile is no longer available.')
-    config=_connection_settings(saved[name])
-    document.update(config)
-    document['active_profile']=name
-    atomic_json(config_dir()/'yes-man.json',document)
-    return settings()
+def select_profile(name,*,expected=profile_store.UNSET):
+    def change(document):
+        saved=document.get('profiles',{})
+        if name not in saved: raise ValueError('Profile is no longer available.')
+        document.update(_connection_settings(saved[name]))
+        document['active_profile']=name
+    document,revision=profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
+    result={key:document.get(key,value) for key,value in DEFAULT.items()}
+    result.update(yes_man_tool_settings.settings())
+    return profile_store.ProfileConfig(result,revision)
+
+
+def rename_profile(name,new_name,*,expected):
+    """Guarded library operation only; no new profile UI or identity binding."""
+    if not isinstance(new_name,str) or not new_name.strip() or len(new_name.strip())>64 or not new_name.strip().isprintable():
+        raise ValueError('Use a profile name of 1–64 printable characters.')
+    new_name=new_name.strip()
+    if expected is profile_store.UNSET: raise ValueError(profile_store.CONFLICT)
+    def change(document):
+        saved=document.get('profiles',{})
+        if name not in saved: raise ValueError('Profile is no longer available.')
+        if new_name!=name and new_name in saved: raise ValueError('Profile already exists.')
+        saved[new_name]=saved.pop(name)
+        if document.get('active_profile')==name: document['active_profile']=new_name
+    profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
+
+
+def delete_profile(name,*,expected):
+    """Remove only the current named record; retain unnamed connection settings."""
+    if expected is profile_store.UNSET: raise ValueError(profile_store.CONFLICT)
+    def change(document):
+        saved=document.get('profiles',{})
+        if name not in saved: raise ValueError('Profile is no longer available.')
+        del saved[name]
+        if document.get('active_profile')==name: document['active_profile']=''
+    profile_store.mutate(config_dir(),change,expected=expected,writer=atomic_json)
 
 
 

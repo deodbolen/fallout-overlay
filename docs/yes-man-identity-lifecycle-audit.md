@@ -1,5 +1,12 @@
 # Leg 1 Task 4 — lifecycle audit and architectural stop
 
+Update: [Identity Migration Task 1](yes-man-profile-transactions.md) now coordinates
+the profile writers and closes the cooperating-writer lost-update/resurrection
+window described below. The corresponding audit tests assert the new guards.
+The writer inventory and reproductions below describe the historical audited
+baseline. Identity lifecycle/binding and cross-file recovery remain blocked;
+Leg 1 is still not complete.
+
 **Status: blocked; Leg 1 is not complete.** No production identity resolution
 was enabled. The safe improvement in this increment is executable audit/guard
 coverage and a staged migration plan, with no application behavior changes.

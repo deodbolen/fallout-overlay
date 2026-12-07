@@ -5,6 +5,10 @@ resolution remains disabled. See [the lifecycle audit](yes-man-identity-lifecycl
 for the complete writer inventory, reproduced stale-write failures, cross-file
 transaction gap, and proposed smaller atomic migration tasks.
 
+[Identity Migration Task 1](yes-man-profile-transactions.md) subsequently added
+shared profile transactions and stale-edit guards. Pending identity activation
+and verified binding remain deferred; this does not complete Leg 1.
+
 `scripts/yes_man_llm_policy.py` is a pure reference-only schema. It is not loaded
 by the application. Standard execution, profile selection, MCP authorization,
 cancellation, and the unavailable Policy execution route remain unchanged.

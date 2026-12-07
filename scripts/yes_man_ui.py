@@ -107,8 +107,8 @@ def secret(nav,label='LLM CONNECTION // API KEY',detail='Enter a replacement key
 
 
 def configure(nav):
-    config=yes_man.settings()
-    editing_profile=yes_man.active_profile()
+    try: config,editing_profile,profile_revision=yes_man.profile_editor_state()
+    except (OSError,ValueError): nav.message='Could not load LLM profiles. Reload settings.'; return
     while True:
         entries=[('select','Select profile'),('server_type','Server type: '+config['protocol']),
                  ('api_protocol','API Protocol: '+{'chat_completions':'Chat Completions','responses':'Responses API'}.get(config['api_protocol'],'(invalid)')),
@@ -137,7 +137,7 @@ def configure(nav):
             try:
                 name=editing_profile or nav.text('SAVE NEW LLM PROFILE AS')
                 if name is None: continue
-                yes_man.save_profile(name,config,overwrite=bool(editing_profile))
+                yes_man.save_profile(name,config,overwrite=bool(editing_profile),expected=profile_revision)
                 nav.yes_man_messages=[]
                 nav.message='Profile saved: '+name.strip()
                 return
@@ -149,15 +149,15 @@ def configure(nav):
             if name is None: continue
             try:
                 yes_man.save_profile(name,config)
-                editing_profile=name.strip()
+                config,editing_profile,profile_revision=yes_man.profile_editor_state()
                 nav.yes_man_messages=[]
                 nav.message='Profile saved and selected: '+name.strip()
             except (OSError,ValueError) as error: nav.message=str(error)
         elif action=='select':
             selected=select_profile(nav)
             if selected is not None:
-                config=selected
-                editing_profile=yes_man.active_profile()
+                try: config,editing_profile,profile_revision=yes_man.profile_editor_state()
+                except (OSError,ValueError): nav.message='Could not load LLM profiles. Reload settings.'; return
         elif action=='api_protocol':
             selected=nav.menu('API Protocol',['Chat Completions','Responses API'],
                               detail='Responses API uses /v1/responses with the OpenAI compatible server type.')
@@ -166,12 +166,13 @@ def configure(nav):
 
 def select_profile(nav):
     try:
-        names=yes_man.profiles()
+        document,revision=yes_man.profile_snapshot()
+        names=sorted(document.get('profiles',{}),key=str.casefold)
         if not names:
             nav.message='No profiles saved. Use Settings > LLM Connections first.'; return None
         selected=nav.menu('SELECT LLM PROFILE',names+['Cancel'])
         if selected is None or selected==len(names): return None
-        config=yes_man.select_profile(names[selected])
+        config=yes_man.select_profile(names[selected],expected=revision)
         nav.yes_man_messages=[]
         nav.message='Active profile saved: '+names[selected]
         return config
