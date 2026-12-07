@@ -84,6 +84,90 @@ def configure_execution_mode(nav):
                  else 'Saved mode preference: Policy (Experimental). '+POLICY_UNAVAILABLE)
 
 
+def _policy_view_lines(policy, connections, width):
+    """Display metadata only; never resolve a connection or substitute a ref."""
+    lines=['Name: '+policy['name'],'Policy ID: '+policy['id'],'',
+           'Default LLM (explicit):']
+    def assignment(reference):
+        connection=connections.get(reference)
+        return [('  '+connection['display_name']+' [Verified binding]') if connection is not None
+                else '  Unavailable reference (missing or not verified)', '  ID: '+reference]
+    lines.extend(assignment(policy['default_llm']))
+    for role,label in (('reasoning','Reasoning'),('personality','Personality'),
+                       ('tool_discovery','Tool discovery'),('tool_execution','Tool execution')):
+        explicit=role in policy['roles']
+        reference=policy['roles'][role] if explicit else policy['default_llm']
+        lines.extend(['',label+(' (explicit):' if explicit else ' (inherited from Default LLM):')])
+        lines.extend(assignment(reference))
+    return [part for line in lines for part in wrap_chat_line(safe_text(line),max(1,width-1))]
+
+
+def _policy_details(nav,policy,connections):
+    offset=0; width=None; lines=[]
+    while True:
+        height,current_width=nav.screen.getmaxyx()
+        if current_width!=width:
+            width=current_width; lines=_policy_view_lines(policy,connections,width)
+        visible=max(1,height-7)
+        offset=max(0,min(offset,max(0,len(lines)-visible)))
+        nav.draw('YES MAN // LLM POLICY',lines,offset,highlight=False,
+                 detail='Read only. '+POLICY_UNAVAILABLE,
+                 footer='Up/Down: Scroll   Enter / Esc: Back')
+        key=nav.menu_key()
+        if key in ('\x1b','\x1d','\x7f',curses.KEY_BACKSPACE,'q','Q','\n','\r',curses.KEY_ENTER): return
+        if key in (curses.KEY_UP,'k'): offset-=1
+        elif key in (curses.KEY_DOWN,'j'): offset+=1
+        elif key==curses.KEY_PPAGE: offset-=visible
+        elif key==curses.KEY_NPAGE: offset+=visible
+
+
+def policy_management_view(nav):
+    """Read-only policy list/details using the existing highlight-and-Enter UI."""
+    from yes_man_llm_policy_management import list_policies
+    selected=0; view=None; width=None; labels=[]; identifiers=[]
+    def reload():
+        try: return list_policies()
+        except (OSError,ValueError,TypeError,KeyError,RecursionError): return None
+    view=reload()
+    while True:
+        height,current_width=nav.screen.getmaxyx()
+        if current_width!=width:
+            width=current_width; labels=[]; identifiers=[]
+            if view is None:
+                labels=['Unable to read policies or verified connection metadata.']; identifiers=[None]
+            elif not view['policies']:
+                labels=['No LLM policies saved.']; identifiers=[None]
+            else:
+                available={connection['id'] for connection in view['connections']}
+                for policy in view['policies']:
+                    missing=any(reference not in available for reference in
+                                [policy['default_llm'],*policy['roles'].values()])
+                    rows=['Name: '+policy['name'],'ID: '+policy['id']]
+                    if missing: rows.append('[Unavailable references]')
+                    for row in rows:
+                        wrapped=wrap_chat_line(safe_text(row),max(1,width-1))
+                        labels.extend(wrapped); identifiers.extend([policy['id']]*len(wrapped))
+            labels.append('Back'); identifiers.append(None)
+        selected=max(0,min(selected,len(labels)-1))
+        nav.draw('YES MAN // LLM POLICIES',labels,selected,detail='Read only. '+POLICY_UNAVAILABLE,
+                 footer='Up/Down: Select   Enter: View   R: Refresh   Esc: Back')
+        key=nav.menu_key()
+        if key in ('\x1b','\x1d','\x7f',curses.KEY_BACKSPACE,'q','Q'): return
+        if key in (curses.KEY_UP,'k'): selected-=1
+        elif key in (curses.KEY_DOWN,'j'): selected+=1
+        elif key==curses.KEY_PPAGE: selected-=max(1,height-7)
+        elif key==curses.KEY_NPAGE: selected+=max(1,height-7)
+        elif key in ('r','R'):
+            view=reload(); width=None
+        elif key in ('\n','\r',curses.KEY_ENTER):
+            policy_id=identifiers[selected]
+            if policy_id is None: return
+            policy=next(row for row in view['policies'] if row['id']==policy_id)
+            connections={row['id']:row for row in view['connections']}
+            _policy_details(nav,policy,connections)
+            view=reload(); width=None
+
+
 def install_exit_handler():
     global _exit_handler_installed
     if not _exit_handler_installed:

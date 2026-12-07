@@ -508,7 +508,8 @@ class Navigator:
                 [('Section modifier: '+navigator_settings.section_modifier().title(),5)],
                 [('Configure network connections',8)],
                 [('Update',6),('Force Restart Overlay',16)],
-                [('Connection settings',11),('Select LLM profile',15),('Yes Man execution mode',18)],
+                [('Connection settings',11),('Select LLM profile',15),('Yes Man execution mode',18),
+                 ('LLM Policies (read only)',19)],
                 [('Web search',12),('MCP Servers',14),
                  ('See MCP Response: '+('On' if navigator_settings.see_mcp_response() else 'Off'),17)],
             )
@@ -1049,9 +1050,9 @@ class Navigator:
                 navigator_settings.save_see_mcp_response(not navigator_settings.see_mcp_response()); return
             if index==16:
                 self.force_restart_overlay(); return
-            if index in (11,12,14,15,18):
-                from yes_man_ui import configure, configure_tools, mcp_servers_panel, select_profile, configure_execution_mode
-                {11:configure,12:configure_tools,14:mcp_servers_panel,15:select_profile,18:configure_execution_mode}[index](self)
+            if index in (11,12,14,15,18,19):
+                from yes_man_ui import configure, configure_tools, mcp_servers_panel, select_profile, configure_execution_mode, policy_management_view
+                {11:configure,12:configure_tools,14:mcp_servers_panel,15:select_profile,18:configure_execution_mode,19:policy_management_view}[index](self)
                 return
             if index==10:
                 value=self.text('TERMINAL SCROLLBACK (10,000–100,000 lines)',str(navigator_settings.scrollback_lines()))

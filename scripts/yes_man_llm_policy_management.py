@@ -48,12 +48,14 @@ def list_policies():
 
     Policies are ordered by immutable policy ID. Connections contain only id,
     record_id and display_name. No source configuration or secrets are returned.
-    Corrupt storage or unavailable stored references fail closed, following the
-    existing policy store contract; this service never repairs/rebinds them.
+    Structurally valid unavailable references remain visible for read-only
+    inspection; compare exact IDs with connections. Corrupt storage still fails
+    closed. This does not repair/rebind references or weaken mutation/resolution
+    validation, which continues requiring every reference to be available.
     """
     with _context(None) as (directory, identifiers, connections, revision):
         with store._exclusive(directory):
-            return _result(store._read(directory, identifiers), connections, revision)
+            return _result(store._read(directory, identifiers, allow_unavailable=True), connections, revision)
 
 
 def create(policy, *, expected_revision, expected_catalog_revision=None):

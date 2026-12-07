@@ -12,7 +12,7 @@ import re
 import stat
 
 from ssh_manager import config_dir, atomic_json
-from yes_man_llm_policy import validate_policy, validate_policies
+from yes_man_llm_policy import validate_policy, validate_policies, _validated as _validate_structure
 
 FILENAME = 'yes-man-llm-policies.json'
 LOCK_FILENAME = 'yes-man-llm-policies.lock'
@@ -35,17 +35,27 @@ def _catalog(llm_ids):
     return identifiers
 
 
-def _document(document, identifiers):
+def _document(document, identifiers, *, allow_unavailable=False):
     if (type(document) is not dict or set(document) != {'schema_version', 'revision', 'policies'} or
             type(document['schema_version']) is not int or document['schema_version'] != 1 or
             type(document['revision']) is not int or document['revision'] < 0):
         raise ValueError(_READ_ERROR)
-    policies = validate_policies(document['policies'], identifiers)
+    records = document['policies']
+    if allow_unavailable:
+        # Management display only: validate the complete structure and stable-ID
+        # syntax without treating declared references as current authorization.
+        # Writes and runtime resolution never enable this path.
+        if type(records) is not list: raise ValueError(_READ_ERROR)
+        records = [_validate_structure(record) for record in records]
+        declared = {record['default_llm'] for record in records}
+        declared.update(reference for record in records for reference in record['roles'].values())
+        identifiers = _catalog(declared)
+    policies = validate_policies(records, identifiers)
     return {'schema_version': 1, 'revision': document['revision'],
             'policies': sorted(policies, key=lambda policy: policy['id'])}
 
 
-def _read(directory, identifiers):
+def _read(directory, identifiers, *, allow_unavailable=False):
     try:
         fd = os.open(directory/FILENAME, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -65,7 +75,7 @@ def _read(directory, identifiers):
             return result
         def invalid_constant(_): raise ValueError
         document = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs, parse_constant=invalid_constant)
-        return _document(document, identifiers)
+        return _document(document, identifiers, allow_unavailable=allow_unavailable)
     except (OSError, ValueError, UnicodeError, RecursionError):
         raise ValueError(_READ_ERROR) from None
 
