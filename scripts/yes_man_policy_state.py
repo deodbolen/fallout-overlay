@@ -89,9 +89,12 @@ class PolicyRequestState:
             raise ValueError('Policy stage is unknown or already resolved.')
         return self._stages[-1]
 
-    def begin_stage(self, name, role, *, model_requests=0, discovery_requests=0, mcp_calls=0):
+    def begin_stage(self, name, role, *, model_requests=0, discovery_requests=0, mcp_calls=0,
+                    expected_snapshot=None):
         with self._lock:
             self._active()
+            if expected_snapshot is not None and expected_snapshot!=self.snapshot():
+                raise ValueError('Policy stage plan is stale.')
             if (type(name) is not str or not name.strip() or len(name)>128 or not name.isprintable() or
                     type(role) is not str or role not in ('default',*ROLES)):
                 raise ValueError('Invalid Policy stage or role.')
@@ -117,9 +120,11 @@ class PolicyRequestState:
             self._pending(token)['status']='failed'
             self._status='failed'
 
-    def finish(self):
+    def finish(self, *, expected_snapshot=None):
         with self._lock:
             self._active()
+            if expected_snapshot is not None and expected_snapshot!=self.snapshot():
+                raise ValueError('Policy completion plan is stale.')
             if not self._stages or self._stages[-1]['status']!='completed':
                 raise ValueError('Policy request has no completed final stage.')
             self._status='completed'
