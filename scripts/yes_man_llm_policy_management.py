@@ -58,6 +58,16 @@ def list_policies():
             return _result(store._read(directory, identifiers, allow_unavailable=True), connections, revision)
 
 
+def _recoverable_binding(record, reservations):
+    """Only a reciprocal durable record-ID/nonce pair can finish an intent."""
+    if len(reservations)!=1: return False
+    row=reservations[0]
+    return (row['state']=='preparing' and
+            row.get('record_id')==record.get(identities.profile_store.IDENTITY_FIELD) and
+            record.get(identities.profile_store.BINDING_FIELD)==
+            {'identity_id':row['id'],'nonce':row['nonce']})
+
+
 def binding_candidates():
     """Saved profile choices; only immutable record evidence permits binding."""
     with identities._snapshot() as (_, source, registry, revision):
@@ -74,6 +84,7 @@ def binding_candidates():
             reason=None
             if record_id is None: reason='Legacy profile has no immutable record identity; unavailable for policy assignment'
             elif record_id in verified: pass
+            elif _recoverable_binding(record,reservations): pass
             elif marker is not None: reason='Unresolved binding; explicit recovery required'
             elif reservations and not (len(reservations)==1 and reservations[0]['state']=='pending'):
                 reason='Unavailable identity; binding recovery required'
@@ -84,11 +95,12 @@ def binding_candidates():
 def bind_saved_connection(candidate, *, expected_revision):
     """Reuse or bind the exact selected immutable record; never guess continuity.
 
-    Each stage uses existing lifecycle guards. A partial failure leaves the
-    existing pending/preparing state for recovery, never an automatic retry.
-    Historical name-only reservations are never promoted.
+    A matching durable preparing marker may finish registry recovery under both
+    locks. Recovery never replays a profile write or invents record evidence.
+    Verified identities are connection-owned and reusable, independent of policy
+    save/cancel. Historical name-only reservations are never promoted.
     """
-    with identities._snapshot(expected_revision) as (_, source, registry, revision):
+    with identities._snapshot(expected_revision) as (directory, source, registry, revision):
         if type(candidate) is not dict or candidate.get('unavailable') is not None:
             raise ValueError('Saved connection cannot be bound.')
         name=identities._name(candidate.get('display_name'))
@@ -103,6 +115,17 @@ def bind_saved_connection(candidate, *, expected_revision):
         existing=next((row for row in catalog if row['record_id']==record_id),None)
         if existing is not None:
             return {'id':existing['id'],'connections':catalog,'revision':dict(revision)}
+        reservations=[row for row in registry['identities'] if row.get('record_id')==record_id]
+        if _recoverable_binding(record,reservations):
+            # Same proof and transition as lifecycle recover(), scoped to this
+            # selected record. No other connection or source data is changed.
+            reservations[0]['state']='bound'
+            registry['revision']+=1
+            registry=identities._persist(directory,registry)
+            metadata,_=identities._verified_record(source,registry,reservations[0]['id'])
+            catalog=identities._catalog_records(source,registry)
+            revision=dict(revision,registry=registry['revision'])
+            return {'id':metadata['id'],'connections':catalog,'revision':revision}
     with identities._snapshot(revision) as (_, source, registry, revision):
         current_name,_=identities._record(source,record_id)
         if current_name!=name: raise ValueError('Saved connection changed; reopen binding selection.')
