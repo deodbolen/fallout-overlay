@@ -1,4 +1,4 @@
-# LLM Policy foundation — Leg 1, Task 2/4
+# LLM Policy foundation — Leg 1, Task 3/4
 
 `scripts/yes_man_llm_policy.py` is a pure reference-only schema. It is not loaded
 by the application. Standard execution, profile selection, MCP authorization,
@@ -168,5 +168,100 @@ deterministic listing, missing/replaced IDs and rejected legacy names, corrupt
 storage, atomic failure, private permissions, threaded/process concurrency,
 sanitized errors, and byte-for-byte preservation of Standard/MCP settings.
 
-Next: Leg 1 Task 3/4 — policy management and selection, subject to the identity
-dependency above. Two tasks remain; no UI or model routing is implemented here.
+## Identity reservations and lifecycle gate (Task 3)
+
+`scripts/yes_man_llm_identity.py` implements **only the independently safe
+reservation prerequisite**. It is not imported by the running application.
+Production connection binding and referential integrity remain blocked. An ID
+reservation is not proof of ownership of a connection, nor a usable policy
+reference. No existing profile-editing operation was changed.
+
+Lifecycle inspection:
+
+| Existing operation | Identity/lifecycle concern |
+| --- | --- |
+| `yes_man.save_profile(name, config, overwrite=...)` | Replaces the complete profile record with connection fields; same-name overwrite has no immutable marker/history. |
+| `yes_man.save(config)` | Reads and rewrites the whole document; updates the unnamed/top-level connection and active-profile selection. |
+| `yes_man.select_profile(name)` | Reads and rewrites the whole document to update active selection; credentials/profile records remain in that document. |
+| `yes_man_ui.configure()` Save / Save as | Uses `save_profile`; Save as is a new name, not a tracked rename of the original identity. |
+| Rename/delete/recreate via file editing or future APIs | No shared identity transaction, tombstone, or immutable original-record marker exists. |
+
+Those writers currently use atomic replacement without a common profile lock or
+stale-edit guard. An independent registry lock cannot prevent a concurrent
+Standard writer from replacing/recreating the original profile. Tagging a record
+without integrating all writers could lose a credential update or restore stale
+data. A profile-name sidecar cannot distinguish replacement from continuity.
+Neither copying secrets nor hashing connection configurations is acceptable.
+
+The safe prerequisite stores only:
+
+```json
+{
+  "schema_version": 1,
+  "revision": 1,
+  "identities": [
+    {"id": "llm_0123456789abcdef0123456789abcdef", "display_name": "Qwen", "state": "pending"}
+  ]
+}
+```
+
+The example ID is illustrative. Real reservations use `uuid.uuid4().hex` with
+the `llm_` prefix. IDs are never derived from a label, URL, model, key, or hash.
+`display_name` is descriptive metadata, separate from immutable ID, and **must
+never be used as a lookup key for connection resolution**. No API here changes
+an identity or renames a connection. Metadata editing can be added later without
+changing the opaque ID; it cannot establish a binding either.
+
+Public interfaces:
+
+- `load()` returns an independently owned, ID-sorted registry; missing storage
+  returns `{schema_version: 1, revision: 0, identities: []}` without creating it.
+- `reserve(profile_name, *, expected_revision)` requires an explicit, exact saved
+  profile name. It checks the current `yes-man.json` snapshot for that dictionary
+  entry and records a pending reservation only. It never selects an active
+  profile, guesses an unnamed connection, modifies Standard configuration, or
+  returns connection data. Missing/ambiguous JSON and duplicate profile keys are
+  rejected. The snapshot is not a binding transaction with Standard writers.
+- `resolve(identity_id)` **always fails closed**, including for an unchanged
+  original profile. Pending IDs cannot return either the original connection or
+  any replacement; name/model/endpoint similarity is never considered.
+- `available_ids()` validates the registry, then returns `[]`. This is the only
+  usable-catalog boundary provided here. Pending IDs from `load()` must not be
+  passed to policy storage as if they were active bindings. Policies presented
+  with this empty catalog fail reference validation rather than silently rebind.
+
+Registry storage uses `yes-man-llm-identities.json` and a separate
+`yes-man-llm-identities.lock` under `config_dir()`. Writes reuse `atomic_json`,
+owner-only `0600`, exclusive `flock`, and a mandatory store-revision comparison.
+Concurrent requests based on the same revision cannot both commit; the rejected
+caller must reload explicitly. Duplicate reservation labels/IDs reject without
+overwrite or retry. A retired/recreated label cannot silently reuse an old ID.
+Only `pending` is accepted: a forged `active` state is invalid, not executable.
+Strict duplicate-key parsing, regular-file checks, symlink rejection, a 1 MiB
+read/write bound, and sanitized errors preserve the existing fail-closed style.
+
+Lifecycle blockers for Task 4:
+
+1. Coordinate **all** profile writers with locking and stale-edit protection
+   before writing any immutable identity marker into a saved connection record.
+2. Define tracked rename/delete/overwrite semantics and non-reusable tombstones.
+   Preserve identity only for a deliberate continuity operation; never infer it
+   from display name or connection contents.
+3. Reconfirm the operator's intended connection before associating a pending
+   reservation with a marked record. An old label is not historical proof of
+   identity. Do not automatically promote pending records based on name existence.
+4. Only after those paths are covered may a resolver return a uniquely marked
+   original record and a usable catalog expose its ID. Unnamed connections need
+   explicit handling; none are guessed here.
+
+Tests cover explicit random reservation creation, duplicate labels/IDs, identical
+endpoints, missing/renamed/deleted/recreated/overwritten profiles, a profile edit
+racing reservation persistence, stale revisions, separate-process writers,
+corruption/forged active records, atomic failure, private permissions, no secret
+duplication, policy-catalog exclusion, and exact Standard-file preservation.
+These are pending-boundary tests, **not successful connection-resolution tests**.
+Production-ready referential integrity is not claimed.
+
+Next: Leg 1 Task 4/4 — remaining identity lifecycle integration and safe policy
+management, scoped to these blockers. One task remains. No new UI, model routing,
+MCP behavior, cancellation behavior, or Policy execution was introduced here.
