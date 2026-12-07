@@ -1,5 +1,10 @@
 # LLM Policy foundation — Leg 1, Task 3/4
 
+Task 4 audit outcome: **blocked; Leg 1 is not complete**. Production identity
+resolution remains disabled. See [the lifecycle audit](yes-man-identity-lifecycle-audit.md)
+for the complete writer inventory, reproduced stale-write failures, cross-file
+transaction gap, and proposed smaller atomic migration tasks.
+
 `scripts/yes_man_llm_policy.py` is a pure reference-only schema. It is not loaded
 by the application. Standard execution, profile selection, MCP authorization,
 cancellation, and the unavailable Policy execution route remain unchanged.
