@@ -1,5 +1,11 @@
 # Leg 1 Task 4 — lifecycle audit and architectural stop
 
+Current status: the four scoped migration increments are implemented through
+[trusted read-only resolution](yes-man-policy-resolution.md). This historical
+audit remains the baseline finding, not a claim that its old writer race still
+exists. Leg 1 is ready for independent safety acceptance; Policy execution is
+still unavailable and no Policy Management UI has been implemented.
+
 Update: [Identity Migration Task 1](yes-man-profile-transactions.md) now coordinates
 the profile writers and closes the cooperating-writer lost-update/resurrection
 window described below. The corresponding audit tests assert the new guards.

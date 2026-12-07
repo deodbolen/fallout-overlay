@@ -1,8 +1,8 @@
 """Independent policy storage; no profile binding, credentials, or live routing.
 
-The trusted caller must supply a current catalog of stable llm_<32 hex> IDs.
-Existing editable profile names and unnamed connections are deliberately not
-bound here. Their identity migration requires changes to the profile lifecycle.
+The trusted caller supplies a current verified catalog of stable llm_<32 hex>
+IDs. This low-level store never resolves names, connections, or credentials.
+Trusted read-only resolution lives in yes_man_llm_policy_resolver.
 """
 from contextlib import contextmanager
 import fcntl

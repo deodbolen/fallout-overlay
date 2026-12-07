@@ -62,7 +62,7 @@ class LlmIdentityTests(unittest.TestCase):
         self.assertEqual(record, {'id': identifier, 'display_name': 'One', 'state': 'pending'})
         self.assertEqual(identity.load()['identities'][0]['id'], identifier)
         self.assertEqual(identity.available_ids(), [])
-        with self.assertRaisesRegex(ValueError, 'lifecycle integration'): identity.resolve(identifier)
+        with self.assertRaisesRegex(ValueError, 'unavailable'): identity.resolve(identifier)
         self.assertEqual(self.source.read_bytes(), before)
 
     def test_distinct_names_with_identical_endpoints_have_distinct_ids(self):

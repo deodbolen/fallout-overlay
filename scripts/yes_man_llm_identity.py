@@ -1,9 +1,9 @@
-"""Verified binding metadata and fail-closed reconciliation, no Policy routing.
+"""Verified binding, read-only catalog/resolution and fail-closed reconciliation.
 
 Legacy name-only reservations remain unproven. Proven reservations capture an
 immutable record ID under the profile lock. Binding uses an intent/marker/final
-protocol, not a cross-file atomicity claim. Connection resolution/catalog remain
-gated for Task 4. Registry metadata never contains credentials or configurations.
+protocol, not a cross-file atomicity claim. No Policy execution/routing occurs.
+Registry metadata and catalog listings never contain credentials/configurations.
 """
 from contextlib import contextmanager
 import fcntl
@@ -21,7 +21,6 @@ LOCK_FILENAME = 'yes-man-llm-identities.lock'
 MAX_FILE_BYTES = 1024*1024
 _ID = re.compile(r'llm_[0-9a-f]{32}')
 _INVALID = 'Invalid or unreadable LLM identity configuration.'
-_UNAVAILABLE = 'LLM identity is unavailable; profile lifecycle integration is required.'
 
 
 def _name(value):
@@ -274,35 +273,113 @@ def recover():
         return current
 
 
-def verify_binding(identity_id):
-    """Return ID-only verified metadata; no connection credentials/catalog yet."""
-    identifier = _identity(identity_id)
+def _verified_record(document, current, identifier):
+    row = next((row for row in current['identities'] if row['id'] == identifier), None)
+    if row is None or row['state'] != 'bound': raise ValueError('LLM binding is unavailable.')
+    name, record = _record(document, row['record_id'])
+    if record.get(profile_store.BINDING_FIELD) != {'identity_id': identifier, 'nonce': row['nonce']}:
+        raise ValueError('LLM binding is unavailable.')
+    return {'id': identifier, 'record_id': row['record_id'], 'display_name': _name(name)}, record
+
+
+@contextmanager
+def _snapshot(expected_revision=None):
+    """One protected source/registry view; yield private data only to trusted code.
+
+    Normal lookups never reconcile or modify records. Lock files may be created
+    or secured by the existing lock helpers; configuration bytes are untouched.
+    """
     directory = config_dir()
-    with profile_store._exclusive(directory), _exclusive(directory):
-        document, _ = profile_store.read(directory)
-        current = _load(directory)
-        row = next((row for row in current['identities'] if row['id'] == identifier), None)
-        if row is None or row['state'] != 'bound': raise ValueError('LLM binding is unavailable.')
-        name, record = _record(document, row['record_id'])
-        if record.get(profile_store.BINDING_FIELD) != {'identity_id': identifier, 'nonce': row['nonce']}:
-            raise ValueError('LLM binding is unavailable.')
-        return {'id': identifier, 'record_id': row['record_id'], 'display_name': _name(name)}
+    try:
+        with profile_store._exclusive(directory), _exclusive(directory):
+            document, profile_revision = profile_store.read(directory)
+            current = _load(directory)
+            revision = {'profiles': profile_revision, 'registry': current['revision']}
+            if expected_revision is not None:
+                if (type(expected_revision) is not dict or set(expected_revision) != {'profiles', 'registry'} or
+                        type(expected_revision['registry']) is not int or expected_revision['registry'] < 0 or
+                        type(expected_revision['profiles']) not in (tuple, list)):
+                    raise ValueError('Invalid LLM catalog snapshot.')
+                token = tuple(expected_revision['profiles'])
+                if token != profile_store.MISSING and (len(token) != 6 or any(type(value) is not int for value in token)):
+                    raise ValueError('Invalid LLM catalog snapshot.')
+                if {'profiles': token, 'registry': expected_revision['registry']} != revision:
+                    raise ValueError('LLM catalog changed; reload before resolving.')
+            yield directory, document, current, revision
+    except OSError:
+        raise ValueError('LLM connection snapshot is unavailable.') from None
 
 
-def resolve(identity_id):
-    """Policy connection resolution stays gated for Task 4, including bound IDs."""
-    _identity(identity_id)
-    document = load()
-    if not any(row['id'] == identity_id for row in document['identities']):
-        raise ValueError('LLM identity is unavailable.')
-    raise ValueError(_UNAVAILABLE)
+def _catalog_records(document, current):
+    result = []
+    for row in current['identities']:
+        if row['state'] != 'bound': continue
+        try: metadata, _ = _verified_record(document, current, row['id'])
+        except ValueError: continue
+        result.append(metadata)
+    return result
+
+
+def _connection(record):
+    """Final internal credential boundary, AFTER successful binding checks.
+
+    No defaults for destination/model/authentication fields and no logging.
+    Only the legacy missing api_protocol preference defaults to Chat Completions.
+    """
+    try:
+        required = {'protocol': str, 'url': str, 'model': str, 'api_key': str, 'verify_tls': bool}
+        if any(type(record.get(key)) is not kind for key,kind in required.items()): raise ValueError
+        protocol = record.get('api_protocol', 'chat_completions')
+        if type(protocol) is not str: raise ValueError
+        config = {key: record[key] for key in required}
+        config['api_protocol'] = protocol
+        for value in config.values():
+            if type(value) is str and (value != value.strip() or any(ord(char)<32 or ord(char)==127 for char in value)):
+                raise ValueError
+        import yes_man
+        validated = yes_man._connection_settings(config)
+        if validated['protocol'] == 'Ollama' and validated['api_protocol'] == 'responses': raise ValueError
+        return validated
+    except Exception:
+        raise ValueError('LLM connection is unavailable or invalid.') from None
+
+
+def _resolve(document, current, revision, identifier):
+    metadata, record = _verified_record(document, current, _identity(identifier))
+    return dict(metadata, connection=_connection(record), revision=dict(revision))
+
+
+def verify_binding(identity_id):
+    """Return owned verified metadata only, never the source configuration."""
+    identifier = _identity(identity_id)
+    with _snapshot() as (_, document, current, _revision):
+        return _verified_record(document, current, identifier)[0]
+
+
+def catalog():
+    """Return {revision, connections: [{id, record_id, display_name}]}.
+
+    List only currently bound reciprocal metadata, ordered by identity ID.
+    This is neither network-health validation nor a persistent execution grant;
+    connection settings/secrets are validated only at final resolve().
+    """
+    with _snapshot() as (_, document, current, revision):
+        return {'revision': dict(revision), 'connections': _catalog_records(document, current)}
+
+
+def resolve(identity_id, *, expected_revision=None):
+    """Trusted internal boundary returning an owned connection and verified IDs.
+
+    Return {id, record_id, display_name, connection, revision}. connection holds
+    credentials: never log/display this result or use it as a model message.
+    Revalidate freshly; an optional catalog revision rejects stale UI selections.
+    No network requests, recovery, policy activation, or fallback occur.
+    """
+    identifier = _identity(identity_id)
+    with _snapshot(expected_revision) as (_, document, current, revision):
+        return _resolve(document, current, revision, identifier)
 
 
 def available_ids():
-    """Return the usable policy catalog (empty until Task 4 integration).
-
-    Read/validate the registry so corruption cannot be interpreted as an empty
-    catalog. Pending reservation IDs must never be supplied as usable bindings.
-    """
-    load()
-    return []
+    """Return only current verified identity IDs, never pending reservations."""
+    return [row['id'] for row in catalog()['connections']]

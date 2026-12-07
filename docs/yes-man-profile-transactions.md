@@ -1,5 +1,8 @@
 # Identity migration Task 1/4 — shared profile transactions
 
+[Task 4](yes-man-policy-resolution.md) reuses these locks for trusted read-only
+connection snapshots and policy resolution; no writer/request routing is changed.
+
 Update: [Migration Task 2](yes-man-record-identities.md) adds guarded per-record
 IDs and retirement metadata to this transaction boundary. Its known `_llm_id`
 field is preserved by edits; arbitrary unknown per-record fields still follow

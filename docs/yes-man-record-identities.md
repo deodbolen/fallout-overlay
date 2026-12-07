@@ -1,5 +1,8 @@
 # Identity Migration Task 2/4 — immutable saved-record identity
 
+[Task 4](yes-man-policy-resolution.md) now exposes only verified current bindings
+through a read-only catalog/resolver. It does not activate Policy execution.
+
 Update: [Task 3](yes-man-verified-binding.md) now captures proven reservations and
 implements reciprocal-marker verification and explicit interruption recovery.
 It adds preservation/retirement of binding metadata to these same profile

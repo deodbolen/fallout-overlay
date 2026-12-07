@@ -1,5 +1,10 @@
 # Identity Migration Task 3/4 — verified binding and interruption recovery
 
+Update: [Task 4](yes-man-policy-resolution.md) adds read-only verified catalog,
+connection, and policy-role resolution. The catalog/resolver gating described
+below is the historical Task 3 boundary; Policy execution remains unavailable.
+Normal Task 4 lookups do not invoke recovery or modify this binding protocol.
+
 This increment adds an explicit metadata binding protocol between the identity
 registry and immutable saved records. It does not enable Policy execution,
 connection resolution, the usable policy catalog, UI, or model routing. One

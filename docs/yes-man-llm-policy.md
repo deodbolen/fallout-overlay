@@ -1,5 +1,10 @@
 # LLM Policy foundation — Leg 1, Task 3/4
 
+Current status: [Identity Migration Task 4](yes-man-policy-resolution.md) now
+provides a verified catalog and read-only policy-role/connection resolver. The
+historical blocked states below document earlier increments. Leg 1 foundation
+implementation is ready for independent safety acceptance, not Policy execution.
+
 Task 4 audit outcome: **blocked; Leg 1 is not complete**. Production identity
 resolution remains disabled. See [the lifecycle audit](yes-man-identity-lifecycle-audit.md)
 for the complete writer inventory, reproduced stale-write failures, cross-file

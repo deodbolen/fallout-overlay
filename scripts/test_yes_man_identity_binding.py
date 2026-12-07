@@ -47,7 +47,7 @@ class IdentityBindingTests(unittest.TestCase):
     def row(self, identifier):
         return next(row for row in identity.load()['identities'] if row['id'] == identifier)
 
-    def test_valid_binding_returns_only_verified_metadata_and_keeps_catalog_gated(self):
+    def test_valid_binding_returns_verified_metadata_and_secret_free_catalog(self):
         identifier = self.reserve()
         record_id = self.identifier()
         before_config = {key:self.document()['profiles']['One'][key] for key in yes_man.CONNECTION_FIELDS}
@@ -58,8 +58,11 @@ class IdentityBindingTests(unittest.TestCase):
                          {'id':identifier, 'record_id':record_id, 'display_name':'One'})
         self.assertEqual(self.row(identifier)['state'], 'bound')
         self.assertEqual({key:self.document()['profiles']['One'][key] for key in yes_man.CONNECTION_FIELDS}, before_config)
-        self.assertEqual(identity.available_ids(), [])
-        with self.assertRaises(ValueError): identity.resolve(identifier)
+        self.assertEqual(identity.available_ids(), [identifier])
+        resolved=identity.resolve(identifier)
+        self.assertEqual(resolved['record_id'],record_id)
+        self.assertEqual(resolved['connection']['api_key'],before_config['api_key'])
+        self.assertNotIn('private-secret',json.dumps(identity.catalog()))
         raw = (self.directory/identity.FILENAME).read_text()
         for secret in ('private-secret', 'Original', 'same.example', 'api_key', 'url', 'model'):
             self.assertNotIn(secret, raw)
