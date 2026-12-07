@@ -86,12 +86,12 @@ def configure_execution_mode(nav):
 
 def _policy_view_lines(policy, connections, width):
     """Display metadata only; never resolve a connection or substitute a ref."""
-    lines=['Name: '+policy['name'],'Policy ID: '+policy['id'],'',
+    lines=['Name: '+policy['name'],'',
            'Default LLM (explicit):']
     def assignment(reference):
         connection=connections.get(reference)
-        return [('  '+connection['display_name']+' [Verified binding]') if connection is not None
-                else '  Unavailable reference (missing or not verified)', '  ID: '+reference]
+        return [('  '+connection['display_name']) if connection is not None
+                else '  Unavailable connection (missing or not verified)']
     lines.extend(assignment(policy['default_llm']))
     for role,label in (('reasoning','Reasoning'),('personality','Personality'),
                        ('tool_discovery','Tool discovery'),('tool_execution','Tool execution')):
@@ -160,7 +160,7 @@ def _policy_editor(nav,view,policy=None):
     def label(reference):
         if reference is None: return '(required)'
         row=connections.get(reference)
-        return (row['display_name']+' ['+reference+']') if row else 'Unavailable ['+reference+']'
+        return row['display_name'] if row else 'Unavailable connection'
     while True:
         entries=[('name','Name: '+(draft['name'] or '(required)')),
                  ('default_llm','Default LLM: '+label(draft['default_llm']))]
@@ -224,7 +224,7 @@ def policy_management_view(nav):
                 for policy in view['policies']:
                     missing=any(reference not in available for reference in
                                 [policy['default_llm'],*policy['roles'].values()])
-                    rows=['Name: '+policy['name'],'ID: '+policy['id']]
+                    rows=['Name: '+policy['name']]
                     if missing: rows.append('[Unavailable references]')
                     for row in rows:
                         wrapped=wrap_chat_line(safe_text(row),max(1,width-1))
