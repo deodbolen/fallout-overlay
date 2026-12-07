@@ -1,0 +1,140 @@
+"""Request-local Policy stage bookkeeping; no invocation or persistence."""
+from copy import deepcopy
+import json
+import threading
+from uuid import uuid4
+
+from yes_man_execution_mode import POLICY
+from yes_man_llm_policy import ROLES, _ID
+from yes_man_request import RequestContext
+
+
+def _output_snapshot(output):
+    """Accept JSON stage data, never connection/configuration containers.
+
+    Trusted callers must supply only stage results, never secrets in free text.
+    This structural guard is not a credential detector or content redactor.
+    """
+    forbidden={'connection','connections','config','configuration','api_key','bearer_token',
+               'authorization','credentials','password','headers','env','endpoint','url'}
+    def check(value):
+        if type(value) is dict:
+            for key,item in value.items():
+                if type(key) is not str or key.lower() in forbidden: raise ValueError
+                check(item)
+        elif type(value) is list:
+            for item in value: check(item)
+        elif value is not None and type(value) not in (str,bool,int,float): raise ValueError
+    try:
+        if type(output) is not dict: raise ValueError
+        check(output)
+        encoded=json.dumps(output,ensure_ascii=True,allow_nan=False)
+        if len(encoded)>4*1024*1024: raise ValueError
+        return json.loads(encoded)
+    except Exception:
+        raise ValueError('Invalid or unsafe Policy stage output.') from None
+
+
+class PolicyRequestState:
+    """Thread-safe state owned by one original Policy RequestContext.
+
+    begin_stage(name, role, *, model_requests=0, discovery_requests=0,
+    mcp_calls=0) atomically reserves independent budgets and returns a unique
+    stage token. Discovery model work must reserve BOTH model and discovery
+    costs. Reservations are never refunded, retried or replayed. A stage name
+    may be used once; only one stage may be pending at a time.
+
+    complete_stage(token, output) stores an owned JSON result; fail_stage(token)
+    is terminal for this request. finish() marks the overall request completed.
+    cancel() signals the original context. snapshot() returns owned bookkeeping
+    and outputs, never the context or resolved connection configurations.
+    Cancellation observed externally discards pending work. Completed results
+    remain historical evidence, not permission to consume a late response.
+
+    Output callers must whitelist data before passing it here; configuration
+    containers are rejected, and credentials must never be embedded in text.
+    This object performs no model/tool work and is not an authorization grant.
+    """
+    def __init__(self, policy_id, context, *, model_requests=6, discovery_requests=3, mcp_calls=8):
+        if (type(policy_id) is not str or _ID.fullmatch(policy_id) is None or
+                not isinstance(context,RequestContext) or context.execution_mode!=POLICY):
+            raise ValueError('A stable policy identity and Policy request context are required.')
+        context.raise_if_cancelled()
+        budgets={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
+        if any(type(value) is not int or value<0 for value in budgets.values()):
+            raise ValueError('Policy budgets must be nonnegative integers.')
+        self._context=context
+        self._lock=threading.RLock()
+        self._policy_id=policy_id
+        self._request_id=uuid4().hex
+        self._remaining=budgets
+        self._status='pending'
+        self._stages=[]
+
+    def _observe_cancellation(self):
+        if self._context.is_cancelled() and self._status=='pending':
+            self._status='cancelled'
+            if self._stages and self._stages[-1]['status']=='pending':
+                self._stages[-1]['status']='cancelled'
+
+    def _active(self):
+        self._observe_cancellation()
+        self._context.raise_if_cancelled()
+        if self._status!='pending': raise ValueError('Policy request is terminal.')
+
+    def _pending(self, token):
+        self._active()
+        if (type(token) is not str or not self._stages or
+                self._stages[-1]['id']!=token or self._stages[-1]['status']!='pending'):
+            raise ValueError('Policy stage is unknown or already resolved.')
+        return self._stages[-1]
+
+    def begin_stage(self, name, role, *, model_requests=0, discovery_requests=0, mcp_calls=0):
+        with self._lock:
+            self._active()
+            if (type(name) is not str or not name.strip() or len(name)>128 or not name.isprintable() or
+                    type(role) is not str or role not in ('default',*ROLES)):
+                raise ValueError('Invalid Policy stage or role.')
+            if any(stage['name']==name or stage['status']=='pending' for stage in self._stages):
+                raise ValueError('Policy stage is pending or cannot be replayed.')
+            costs={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
+            if any(type(value) is not int or value<0 or value>self._remaining[key] for key,value in costs.items()):
+                raise ValueError('Policy stage exceeds its remaining execution budget.')
+            token=uuid4().hex
+            for key,value in costs.items(): self._remaining[key]-=value
+            self._stages.append({'id':token,'name':name,'role':role,'status':'pending','costs':costs})
+            return token
+
+    def complete_stage(self, token, output):
+        with self._lock:
+            stage=self._pending(token)
+            owned=_output_snapshot(output)
+            self._active()
+            stage.update(status='completed',output=owned)
+
+    def fail_stage(self, token):
+        with self._lock:
+            self._pending(token)['status']='failed'
+            self._status='failed'
+
+    def finish(self):
+        with self._lock:
+            self._active()
+            if not self._stages or self._stages[-1]['status']!='completed':
+                raise ValueError('Policy request has no completed final stage.')
+            self._status='completed'
+
+    def cancel(self):
+        with self._lock:
+            if self._status!='pending': return
+            self._context.cancel()
+            self._observe_cancellation()
+
+    def snapshot(self):
+        with self._lock:
+            self._observe_cancellation()
+            return deepcopy({'policy_id':self._policy_id,'request_id':self._request_id,
+                             'status':self._status,'remaining':self._remaining,
+                             'current_stage':self._stages[-1]['id'] if self._stages else None,
+                             'assigned_role':self._stages[-1]['role'] if self._stages else None,
+                             'stages':self._stages})
