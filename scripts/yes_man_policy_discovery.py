@@ -127,6 +127,7 @@ class PolicyDiscoverySession:
         self._attempts=0
         self._lock=threading.Lock()
         self._handoff_receipts={}
+        self._execution_handoffs={}
 
     def discover(self, user_task, current_discovery_metadata, *, state=None):
         """One bounded worker attempt; reject changed metadata before/after I/O."""
@@ -232,7 +233,10 @@ class PolicyDiscoverySession:
             plan=dispatch_next_stage(state,{'request_id':snapshot['request_id'],'stage_id':stage['id'],
                                            'decision':'tools_selected','mcp_calls':mcp_calls})
             context.raise_if_cancelled()
-            return dict(payload,stage=plan)
+            issued=dict(payload,stage=plan)
+            self._execution_handoffs[plan['stage_id']]={'state':state,'payload':deepcopy(issued),
+                                                       'claims':set()}
+            return issued
         except RequestCancelled:
             raise
         except Exception:
@@ -240,3 +244,38 @@ class PolicyDiscoverySession:
             raise ValueError('Policy discovery handoff is unproven, stale, already used, or exceeds its budget.') from None
         finally:
             self._lock.release()
+
+    def _claim_execution_preparation(self, state, handoff, canonical_name, current_discovery_metadata):
+        """Single-use metadata claim only; NEVER an execution authorization."""
+        context=self._context
+        context.raise_if_cancelled()
+        with self._lock:
+            from yes_man_mcp_runtime import revalidate_tool_permission
+            if type(handoff) is not dict or type(canonical_name) is not str: raise ValueError
+            stage_id=handoff.get('stage',{}).get('stage_id')
+            issued=self._execution_handoffs.get(stage_id)
+            if issued is None or issued['state'] is not state or issued['payload']!=handoff: raise ValueError
+            if not state.uses_context(context): raise ValueError
+            snapshot=state.snapshot()
+            stage=snapshot['stages'][-1]
+            if (snapshot['status']!='pending' or snapshot['request_id']!=handoff['stage']['request_id'] or
+                    stage['id']!=stage_id or stage['role']!='tool_execution' or stage['status']!='pending'):
+                raise ValueError
+            if canonical_name in issued['claims'] or len(issued['claims'])>=stage['costs']['mcp_calls']:
+                raise ValueError
+            if canonical_name not in handoff['tool_mapping']: raise ValueError
+            if build_policy_tool_registry(current_discovery_metadata)!=self._registry: raise ValueError
+            selected=select_policy_tools(self._registry,list(handoff['tool_mapping']),limit=self._limit)
+            if selected!={'definitions':handoff['definitions'],'tool_mapping':handoff['tool_mapping']}:
+                raise ValueError
+            current=resolve_selected_roles(expected_revision=self._policy['revision'],
+                                           expected_policy_revision=self._policy['policy_revision'],
+                                           expected_selection_revision=self._policy['selection_revision'])
+            if current['policy_id']!=snapshot['policy_id']: raise ValueError
+            if revalidate_tool_permission(canonical_name,handoff['tool_mapping'])!=handoff['tool_mapping'][canonical_name]:
+                raise ValueError
+            definition=next(row for row in selected['definitions'] if row['function']['name']==canonical_name)
+            context.raise_if_cancelled()
+            issued['claims'].add(canonical_name)
+            return deepcopy({'definition':definition,'tool_mapping':{canonical_name:handoff['tool_mapping'][canonical_name]},
+                             'request_id':snapshot['request_id'],'stage_id':stage_id})
