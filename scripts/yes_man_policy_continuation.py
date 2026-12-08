@@ -94,12 +94,14 @@ class PolicyModelContinuation:
     read_only=True adds an explicit no-external-actions instruction for isolated
     read-only orchestration; it does not create capabilities or route requests.
     """
-    def __init__(self,state,selected_policy,context,*,read_only=False):
+    def __init__(self,state,selected_policy,context,*,read_only=False,low_risk_personality=False):
         if (not isinstance(state,PolicyRequestState) or not isinstance(context,RequestContext) or
                 not state.uses_context(context)):
             raise ValueError('A request-bound Policy state and context are required.')
         context.raise_if_cancelled()
         if type(read_only) is not bool: raise ValueError('Invalid Policy continuation capability.')
+        if type(low_risk_personality) is not bool or (low_risk_personality and not read_only):
+            raise ValueError('Invalid Policy presentation classification.')
         try:
             policy={key:deepcopy(selected_policy[key]) for key in
                     ('policy_id','policy_revision','selection_revision','revision')}
@@ -108,6 +110,7 @@ class PolicyModelContinuation:
             raise ValueError('A matching selected-policy snapshot is required.') from None
         self._state=state; self._policy=policy; self._context=context
         self._read_only=read_only
+        self._low_risk_personality=low_risk_personality
 
     def reserve(self, classified_outcome):
         self._context.raise_if_cancelled()
@@ -173,8 +176,8 @@ class PolicyModelContinuation:
                     text=_text(result['text'],16384)
                     output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}
                 else:
-                    output={'text':checked_personality_output(result['text'],factual),
-                            'factual_answer':deepcopy(factual),'protected_consistency':'verbatim_answer_with_safe_opening',
+                    output={'text':checked_personality_output(result['text'],factual,low_risk=self._low_risk_personality),
+                            'factual_answer':deepcopy(factual),'protected_consistency':'bounded_presentation_check',
                             'semantic_equivalence_verified':False,'personality_status':'completed',
                             'presentation':'checked_personality'}
             except RequestCancelled:

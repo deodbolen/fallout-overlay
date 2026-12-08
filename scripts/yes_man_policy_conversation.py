@@ -103,7 +103,8 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         context.raise_if_cancelled()
         state=PolicyRequestState(policy['policy_id'],context,model_requests=6,
                                  discovery_requests=0,mcp_calls=0)
-        continuation=PolicyModelContinuation(state,policy,context,read_only=True)
+        continuation=PolicyModelContinuation(state,policy,context,read_only=True,
+                                             low_risk_personality=path=='simple_chat')
         snapshot=state.snapshot()
         classified={'request_id':snapshot['request_id'],'stage_id':None,
                     'decision':'reason'}
