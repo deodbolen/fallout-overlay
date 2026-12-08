@@ -54,7 +54,7 @@ def _begin_request(nav):
 
 
 def configure_execution_mode(nav):
-    """Save a preference only. Policy remains unavailable; active work cannot switch."""
+    """Save a preference; Policy permits only conservative read-only chat."""
     state=_execution_state(nav)
     with state['lock']:
         if state['active']: nav.message=MODE_BUSY; return
@@ -82,6 +82,9 @@ def configure_execution_mode(nav):
             return
     nav.message=('Saved mode preference: Standard. Runtime: Standard available.' if selected==execution_mode.STANDARD
                  else 'Saved mode preference: Policy (Experimental). '+POLICY_UNAVAILABLE)
+    if selected==execution_mode.POLICY:
+        discovery=getattr(nav,'yes_man_auto_discovery',None)
+        if discovery is not None: discovery['context'].cancel()
 
 
 def _policy_view_lines(policy, connections, width):
@@ -783,6 +786,9 @@ def _start_yes_man_discovery(nav):
     """Discover enabled saved servers off-thread, without granting permissions."""
     previous=getattr(nav,'yes_man_auto_discovery',None)
     if previous is not None: previous['context'].cancel()
+    try:
+        if execution_mode.resolve_mode(execution_mode_store.load())!=execution_mode.STANDARD: return None
+    except (OSError,ValueError): return None
     state={'context':RequestContext(),'events':queue.SimpleQueue(),'done':threading.Event(),
            'total':0,'completed':0,'failed':0}
     nav.yes_man_auto_discovery=state
@@ -847,12 +853,15 @@ def run(nav):
             if choice is None or choice==4: return
             if choice==1: nav.yes_man_messages=[]; nav.message='New conversation started.'
             elif choice==2: select_profile(nav)
-            elif choice==3: configure_execution_mode(nav)
+            elif choice==3:
+                configure_execution_mode(nav)
+                if discovery is None or discovery['context'].is_cancelled():
+                    discovery=_start_yes_man_discovery(nav)
             else:
                 chat(nav)
                 return
     finally:
-        discovery['context'].cancel()
+        if discovery is not None: discovery['context'].cancel()
 
 
 def portrait(visible):
@@ -1175,11 +1184,18 @@ def _refresh_mcp_response_visibility(transcript):
 
 
 def chat(nav):
-    config=yes_man.settings()
-    try: yes_man.validate(config)
-    except ValueError:
-        nav.message='Configure a connection under Settings > LLM Connections.'
-        return
+    try: policy_chat=execution_mode.resolve_mode(execution_mode_store.load())==execution_mode.POLICY
+    except (OSError,ValueError): nav.message=MODE_CONFIGURATION_ERROR; return
+    if policy_chat:
+        config={}
+        discovery=getattr(nav,'yes_man_auto_discovery',None)
+        if discovery is not None: discovery['context'].cancel()
+    else:
+        config=yes_man.settings()
+        try: yes_man.validate(config)
+        except ValueError:
+            nav.message='Configure a connection under Settings > LLM Connections.'
+            return
     messages=nav.yes_man_messages; offset=10**9
     # Display-only events must never become model conversation/routing data.
     if getattr(nav,'yes_man_display_source',None) is not messages:
@@ -1192,6 +1208,8 @@ def chat(nav):
     discovery_progress=None
     activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
+    if policy_chat:
+        normal_status='Policy read-only: greetings or supplied-text summarize/rewrite/translate. No tools. Esc: Back'
     status=normal_status
     selected_tool=None; tool_label=None; tool_focus=False
     previous_mouse=None
@@ -1277,6 +1295,9 @@ def chat(nav):
                 tool_focus=not tool_focus
                 continue
             if open_tools:
+                if policy_chat:
+                    status='Policy read-only chat does not support tools, discovery or external actions.'
+                    continue
                 if task is not None:
                     status='Wait for the current request before selecting a tool.'
                     continue
@@ -1390,6 +1411,8 @@ def chat(nav):
                         if manual is not None and context.execution_mode==execution_mode.STANDARD:
                             if not capabilities: raise ValueError('Manual tools require a supported MCP response handler. No tool was executed.')
                             capabilities['manual_mcp_call']=manual
+                        if context.execution_mode==execution_mode.POLICY:
+                            capabilities['policy_manual_tool_selected']=manual is not None
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)

@@ -10,6 +10,35 @@ from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_llm_policy_resolver import resolve_selected_roles
 
 
+def classify_read_only_policy(conversation, *, manual_tool_selected=False):
+    """Conservative application allowlist, never model-produced routing.
+
+    Only greetings/self-description and explicit supplied-text transformations
+    are accepted. Every user turn must fit; ambiguous history requires a new
+    conversation. No keyword blacklist or claim that arbitrary chat is safe.
+    """
+    if type(manual_tool_selected) is not bool or manual_tool_selected:
+        raise ValueError('Policy read-only chat does not support manual tools or external actions.')
+    if type(conversation) is not list or not conversation or len(conversation)>32:
+        raise ValueError('Policy read-only chat requires bounded text-only history.')
+    greetings={'hi','hello','hey','thanks','thank you','how are you','who are you','what can you do'}
+    transforms=('summarize this text:','rewrite this text:','translate this text to english:')
+    path='simple_chat'
+    for message in conversation:
+        if (type(message) is not dict or set(message)!={'role','content'} or
+                message['role'] not in ('user','assistant') or type(message['content']) is not str):
+            raise ValueError('Policy read-only chat requires text-only history. Start a new conversation.')
+        if message['role']!='user': continue
+        text=message['content'].strip().casefold()
+        if text.rstrip('.!?') in greetings: continue
+        if any(text.startswith(prefix) and text[len(prefix):].strip() for prefix in transforms):
+            path='reasoning'; continue
+        raise ValueError('Unsupported read-only Policy request. Use a greeting, or Summarize this text:, '
+                         'Rewrite this text:, or Translate this text to English: followed by supplied text. '
+                         'Tools, searches and live application actions are unavailable. Start a new conversation if needed.')
+    return {'path':path,'requires_tools':False}
+
+
 def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools):
     """Run a trusted simple_chat or reasoning path in the caller's worker.
 
