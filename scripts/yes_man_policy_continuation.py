@@ -74,6 +74,11 @@ class PolicyModelContinuation:
     it may copy the record and choose only a fixed non-factual introduction.
     It advertises no tools and rejects returned tool calls. General paraphrases
     are unsupported; exact record consistency is not a semantic-verification claim.
+    A Personality invocation/response-validation failure uses the preceding
+    valid factual answer unchanged. It does not retry or revive a failed stage;
+    the final presentation stage completes with explicit fallback metadata.
+    Cancellation, absent factual records and state-transition failures never
+    become successful fallbacks.
 
     conversation is at most 32 {role: user/assistant, content: text} messages,
     bounded to 32 KiB serialized. Callers must supply credential-free history
@@ -160,16 +165,31 @@ class PolicyModelContinuation:
                 request=personality_request(factual)
             self._state.claim_model_stage(stage_id,expected_snapshot=snapshot)
             claimed=True
-            result=_invoke_policy_model(self._policy,stage['role'],request,context)
+            try:
+                result=_invoke_policy_model(self._policy,stage['role'],request,context)
+                context.raise_if_cancelled()
+                if result.get('status')!='success' or result.get('tool_calls'): raise ValueError
+                if stage['role']=='reasoning':
+                    text=_text(result['text'],16384)
+                    output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}
+                else:
+                    output={'text':checked_personality_output(result['text'],factual),
+                            'factual_answer':deepcopy(factual),'protected_consistency':'exact_record',
+                            'semantic_equivalence_verified':False,'personality_status':'completed',
+                            'presentation':'checked_personality'}
+            except RequestCancelled:
+                raise
+            except Exception:
+                context.raise_if_cancelled()
+                if stage['role']!='personality' or factual is None: raise
+                # The factual record was verified against the completed source
+                # stage BEFORE this one-shot invocation. Never expose a rejected
+                # rewrite, change connections, refund budget or retry a model.
+                output={'text':factual['text'],'factual_answer':deepcopy(factual),
+                        'protected_consistency':'original_record',
+                        'semantic_equivalence_verified':False,'personality_status':'failed',
+                        'presentation':'original_factual_answer'}
             context.raise_if_cancelled()
-            if result.get('status')!='success' or result.get('tool_calls'): raise ValueError
-            if stage['role']=='reasoning':
-                text=_text(result['text'],16384)
-                output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}
-            else:
-                output={'text':checked_personality_output(result['text'],factual),
-                        'factual_answer':deepcopy(factual),'protected_consistency':'exact_record',
-                        'semantic_equivalence_verified':False}
             self._state.complete_stage(stage_id,output)
             if stage['role']=='personality':
                 dispatch_next_stage(self._state,{'request_id':snapshot['request_id'],
