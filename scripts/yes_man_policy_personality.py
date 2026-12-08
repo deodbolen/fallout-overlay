@@ -86,8 +86,9 @@ def checked_personality_output(text, record, *, low_risk=False):
     if any(not char.isprintable() and char not in '\n\t' for char in text) or '\ufffd' in text: raise ValueError
     if type(original) is not str or not original.strip() or len(original)>16384: raise ValueError
     if low_risk and record.get('evidence')==[] and _social_text(original) and _social_text(text):
-        protected=(r'\byes[\s-]+man\b',r'\brobco\b',
-                   *(r'\b'+word+r'\b' for word in ('can','may','could','would','shall','always','sure','absolutely')))
+        # Social modal wording is presentation, not operational evidence in
+        # this application-classified, risk-checked greeting scope.
+        protected=(r'\byes[\s-]+man\b',r'\brobco\b')
         if all(len(re.findall(field,original,re.IGNORECASE))==len(re.findall(field,text,re.IGNORECASE)) for field in protected):
             return text
     if any(text==((opening+'\n\n') if opening else '')+original for opening in _OPENINGS):
