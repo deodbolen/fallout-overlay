@@ -72,8 +72,9 @@ class PolicyModelContinuation:
     a worker, once. Reasoning stores a completed factual-answer record. Personality
     requires that immediately preceding record and receives no original task;
     it receives only the answer text under a Policy-only personality prompt.
-    It advertises no tools and rejects returned tool calls. General paraphrases
-    are unsupported; exact record consistency is not a semantic-verification claim.
+    It advertises no tools and rejects returned tool calls. Read-only conversation
+    accepts bounded natural-language presentation; protected operational/source
+    facts retain strict fallback. Neither check establishes semantic equivalence.
     A Personality invocation/response-validation failure uses the preceding
     valid factual answer unchanged. It does not retry or revive a failed stage;
     the final presentation stage completes with explicit fallback metadata.
@@ -180,11 +181,19 @@ class PolicyModelContinuation:
                 result=_invoke_policy_model(self._policy,stage['role'],request,context)
                 context.raise_if_cancelled()
                 if result.get('status')!='success' or result.get('tool_calls'): raise ValueError
+                if stage['role']=='personality':
+                    message=result.get('message',{})
+                    if type(message) is not dict or message.get('refusal'): raise ValueError
+                    for item in message.get('_responses_output',[]):
+                        if type(item) is not dict: raise ValueError
+                        if any(type(block) is not dict or block.get('type')=='refusal'
+                               for block in item.get('content',[])): raise ValueError
                 if stage['role']=='reasoning':
                     text=_text(result['text'],16384)
                     output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}
                 else:
-                    output={'text':checked_personality_output(result['text'],factual,low_risk=self._low_risk_personality),
+                    output={'text':checked_personality_output(result['text'],factual,
+                                low_risk=self._low_risk_personality,read_only_conversation=self._read_only),
                             'factual_answer':deepcopy(factual),'protected_consistency':'bounded_presentation_check',
                             'semantic_equivalence_verified':False,'personality_status':'completed',
                             'presentation':'checked_personality'}

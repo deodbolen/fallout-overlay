@@ -4,43 +4,23 @@ from pathlib import Path
 import re
 
 _OPENINGS=('',"Well, here's what I can tell you!", "Let's keep those facts straight!", 'Your RobCo answer is ready!')
-def _social_text(text):
-    """Bounded conversational shape plus conservative risk-marker rejection.
+def _protected_answer(record):
+    """Keep structured evidence and recognizable source facts on strict fallback.
 
-    This never grants low-risk classification; the application supplies that
-    separately. It is not a vocabulary allowlist or a semantic safety proof.
-    Operational/status text, identifiers, instructions and uncertain/negative
-    source content remain on the strict factual path. No text is repaired.
+    Source-only detection is conservative, not semantic verification. It never
+    grades a conversational rewrite's vocabulary, punctuation or grammar.
     """
-    if len(text)>2048 or len(text.splitlines())>4: return False
-    normalized=text.replace('\u2019',"'").casefold()
-    if any(not char.isprintable() and char!='\n' for char in normalized): return False
-    if '\ufffd' in normalized or any(char.isdigit() for char in normalized): return False
-    # This application's greeting classifier is English-only. Do not attempt
-    # to classify untranslated action claims or homoglyph-obfuscated words.
-    if any(char.isalpha() and not char.isascii() for char in normalized): return False
-    if normalized.lstrip().startswith(('"',"'")): return False
-    # No code/markup, paths, addresses, key/value records or credential syntax.
-    if any(char in normalized for char in '`_{}[]<>|;=$@\\/:#*'): return False
-    if re.search(r'\b[\w-]+\.[a-z]{2,}\b',normalized): return False
-    words=re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?",normalized)
-    if not words or len(words)>160 or any(len(word)>24 for word in words): return False
-    if re.search(r'\b(?:token|secret|password|credential\w*|authorization|bearer|jwt|private\s+key|'
-                 r'mcp|api|tool\w*|server\w*|endpoint\w*|database\w*|file\w*|command\w*|'
-                 r'playlist\w*|profile\w*|series|episode\w*|account\w*|permission\w*)\b',normalized): return False
-    if re.search(r'\b(?:creat\w*|delet\w*|updat\w*|remov\w*|modif\w*|execut\w*|'
-                 r'install\w*|configur\w*|upload\w*|download\w*|retriev\w*|connect\w*|'
-                 r'discover\w*|search\w*|approv\w*|authoriz\w*|denied|denial|'
-                 r'completed?|succeed\w*|success\w*|failed?|failure|saved?|sent|wrote|written|'
-                 r'ran|checked|verified|found|fetched|processed|finished|done|handled|resolved|fixed)\b',normalized): return False
-    # Do not conceal denial/uncertainty or introduce actionable instructions.
-    if re.search(r"\b(?:no|not|never|cannot|can't|couldn't|didn't|don't|won't|unable|uncertain|"
-                 r"unknown|maybe|perhaps|possibly|probably|warning|limited|limitation\w*)\b",normalized): return False
-    if re.search(r"\b(?:you\s+(?:should|must|need\s+to)|(?:i|we)(?:'ve|\s+have|\s+already|\s+just|\s+will|'ll))\b",normalized): return False
-    if re.search(r'\b(?:i|we)\s+[a-z]+(?:ed|en)\b',normalized): return False
-    if re.search(r'(?:^|[.!?]\s+|\n)\s*(?:please\s+)?(?:run|execute|type|enter|click|open|close|'
-                 r'go|visit|copy|paste|press|use|call|send|create|delete|set|enable|disable|log\s+in|sign\s+in)\b',normalized): return False
-    return True
+    if record.get('evidence')!=[]: return True
+    source=record['text'].replace('\u2019',"'")
+    if re.search(r"\b(?:no|not|never|cannot|can't|couldn't|didn't|don't|won't|unable|"
+                 r"denied|denial|uncertain|unknown|maybe|perhaps|possibly|probably|"
+                 r"failed|failure|succeeded|successful|completed|executed|created|updated|deleted|"
+                 r"sent|saved|approved|authorized|warning|limitations?)\b",source,re.IGNORECASE): return True
+    # Preserve identifiers, numeric fields, code, paths and machine records as
+    # a whole; an unrestricted paraphrase cannot reliably protect these fields.
+    return (any(char.isdigit() for char in source) or
+            any(char in source for char in '`_{}[]<>=/\\') or
+            re.search(r'\b[\w-]+\.[a-z]{2,}\b|\b\w+\s*:',source,re.IGNORECASE) is not None)
 
 
 def factual_answer_record(text, request_id, stage_id, evidence):
@@ -65,14 +45,14 @@ def personality_request(record):
             'tool_definitions':[]}
 
 
-def checked_personality_output(text, record, *, low_risk=False):
+def checked_personality_output(text, record, *, low_risk=False, read_only_conversation=False):
     """Check natural-language presentation without asserting semantic equivalence.
 
-    low_risk is trusted APPLICATION classification, never inferred from model
-    output. Only that scope may accept different natural-language wording when
-    both source and rewrite pass bounded conversational safety checks and
-    retain known character names. Nonempty operation evidence disallows it.
-    This is a bounded presentation rule, not semantic-equivalence verification.
+    read_only_conversation/legacy low_risk are trusted APPLICATION capabilities,
+    never inferred from model output or gateway acceptance. Nonempty bounded
+    conversational output has no lexical/grammar/style matching requirements.
+    Structured evidence and recognizable protected source facts stay on the
+    strict path. Free prose is presentation only, not verified factual truth.
 
     Otherwise preserve the complete original answer verbatim, including commands and
     whitespace. Only a known non-factual opening separated by two newlines may
@@ -81,16 +61,14 @@ def checked_personality_output(text, record, *, low_risk=False):
     response protocol and no IDs or orchestration fields are sent to the model.
     """
     original=record['text']
-    if type(low_risk) is not bool: raise ValueError
+    if type(low_risk) is not bool or type(read_only_conversation) is not bool: raise ValueError
     if type(text) is not str or not text.strip() or len(text)>32768: raise ValueError
     if any(not char.isprintable() and char not in '\n\t' for char in text) or '\ufffd' in text: raise ValueError
     if type(original) is not str or not original.strip() or len(original)>16384: raise ValueError
-    if low_risk and record.get('evidence')==[] and _social_text(original) and _social_text(text):
-        # Social modal wording is presentation, not operational evidence in
-        # this application-classified, risk-checked greeting scope.
-        protected=(r'\byes[\s-]+man\b',r'\brobco\b')
-        if all(len(re.findall(field,original,re.IGNORECASE))==len(re.findall(field,text,re.IGNORECASE)) for field in protected):
-            return text
+    if (read_only_conversation or low_risk) and not _protected_answer(record):
+        # Reject structured/protocol output, not stylistic differences in prose.
+        if text.lstrip().startswith(('{','[','```')): raise ValueError
+        return text
     if any(text==((opening+'\n\n') if opening else '')+original for opening in _OPENINGS):
         return text
     raise ValueError('Policy personality factual integrity could not be established.')
