@@ -6,6 +6,7 @@ import json
 import re
 
 from mcp_servers import validate_tool_permission
+from yes_man_mcp_outcome import McpExecutionEvidence, McpRemoteError, McpResponseTimeout
 
 MCP_TOOL_ALIAS_PATTERN = r'mcp_[A-Za-z0-9_]{1,30}__[a-z2-7]{20}'
 LEGACY_MCP_TOOL_ALIAS_PATTERN = r'mcp_[a-z2-7]{52}'
@@ -98,13 +99,16 @@ def stage_mcp_tool_definitions(model_records, registry):
 
 def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                 context, on_complete, *, schedule=None, request_approval=None,
-                                pre_dispatch_guard=None):
+                                pre_dispatch_guard=None, include_execution_evidence=False):
     """Coordinate one trusted invocation asynchronously; return its fresh ID.
 
     on_complete(outcome) runs once on the GTK main loop. Outcomes contain
     invocation_id and status (success, denied, cancelled, error), plus result
     on success or a fixed error message on error. The caller owns context;
     cancellation cannot interrupt an already-blocking transport operation.
+    include_execution_evidence=True adds secret-free execution_certainty,
+    response_kind and application_error fields, including late cancellation or
+    cleanup failure. Default callback payloads remain backward compatible.
     Trusted terminal callers may supply a callback scheduler and approval UI
     adapter; defaults preserve the GTK path. Neither is model-supplied data.
     """
@@ -125,6 +129,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     request_context = context if context is not None else RequestContext()
     lock = threading.Lock()
     state = {'completed': False, 'attempted': False, 'approval_handled': False}
+    evidence=McpExecutionEvidence()
 
     def complete(status, result=None):
         with lock:
@@ -133,6 +138,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             state['completed'] = True
         def deliver():
             outcome = {'invocation_id': invocation_id, 'status': status}
+            if include_execution_evidence:
+                outcome.update(evidence.snapshot())
             try:
                 if request_context.is_cancelled():
                     outcome['status'] = 'cancelled'
@@ -168,6 +175,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             result = invoke_authorized_tool(model_tool_name, proposed, mapping,
                                             context=request_context,
                                             invocation_id=invocation_id, approval=approval,
+                                            execution_evidence=evidence,
                                             **({'pre_dispatch_guard':pre_dispatch_guard}
                                                if pre_dispatch_guard is not None else {}))
             complete('success', result)
@@ -233,7 +241,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
 
 
 def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=None,
-                           *, invocation_id=None, approval=None, pre_dispatch_guard=None):
+                           *, invocation_id=None, approval=None, pre_dispatch_guard=None,
+                           execution_evidence=None):
     """Execute one currently permitted invocation, without retries.
 
     Always Ask requires a trusted, exact single-use InvocationApproval. It is
@@ -241,6 +250,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
     Optional trusted pre_dispatch_guard may only restrict execution. It runs
     after approval consumption, initialization and current permission checks,
     immediately before tools/call; only an exact True permits continuation.
+    Optional execution_evidence receives monotonic boundary evidence without
+    changing the returned result. Raised cancellation/runtime exceptions carry
+    execution_evidence metadata as well. A confirmed response is not proof of
+    application success; MCP isError is retained separately when provided.
 
     Cancellation is cooperative between blocking transport operations. Each
     protocol operation uses the existing ten-second transport timeout; HTTP's
@@ -252,6 +265,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
     from yes_man_mcp_authorization import InvocationApproval
     import sys
 
+    evidence=execution_evidence if execution_evidence is not None else McpExecutionEvidence()
+    if not isinstance(evidence,McpExecutionEvidence):
+        raise ValueError('A valid MCP execution evidence object is required.')
+    evidence._claim()
     transport = None
     try:
         def checkpoint():
@@ -324,14 +341,26 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
                                   context,dict(current)) is not True:
                 raise ValueError
             checkpoint()
-        result = transport.request('tools/call', {
-            'name': authorization['tool_name'], 'arguments': proposed}, timeout=10)
+        # Mark at the actual invocation boundary, not worker startup. Once the
+        # transport is entered, errors cannot establish definite non-execution.
+        evidence._attempt()
+        try:
+            result = transport.request('tools/call', {
+                'name': authorization['tool_name'], 'arguments': proposed}, timeout=10)
+        except McpRemoteError:
+            evidence._response(remote_error=True)
+            raise
+        except McpResponseTimeout as error:
+            evidence._response({'isError':error.application_error},remote_error=error.remote_error)
+            raise
+        evidence._response(result)
         checkpoint()
         return result
-    except RequestCancelled:
+    except RequestCancelled as error:
+        evidence._attach(error)
         raise
     except Exception:
-        raise RuntimeError('MCP tool invocation failed or was not authorized.') from None
+        raise evidence._attach(RuntimeError('MCP tool invocation failed or was not authorized.')) from None
     finally:
         if transport is not None:
             unwinding = sys.exc_info()[0] is not None
@@ -341,7 +370,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
                     close()
                 except Exception:
                     if not unwinding:
-                        raise RuntimeError('MCP transport cleanup failed; invocation outcome may be unknown.') from None
+                        raise evidence._attach(RuntimeError('MCP transport cleanup failed; invocation outcome may be unknown.')) from None
 
 
 def create_runtime_transport(server):

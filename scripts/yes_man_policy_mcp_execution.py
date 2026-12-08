@@ -2,9 +2,10 @@
 
 Policy preparation validates a strict, bounded JSON Schema subset and rejects
 all unsupported schema features. This never grants authorization. Required
-outcome-certainty handling is still missing, so this module never dispatches.
+the existing guarded authorization coordinator is not wired here, so this
+module never dispatches.
 See docs/yes-man-policy-mcp-dispatch-readiness.md for the inspected interface
-gaps. Generic coordinator errors cannot establish whether tools/call was sent.
+contracts. Future Policy integration must request execution-certainty metadata.
 """
 from copy import deepcopy
 import json
@@ -26,7 +27,7 @@ def policy_mcp_dispatch_readiness():
     bypass the existing permission/approval coordinator.
     """
     return {'dispatch_enabled':False,'blockers':[
-        'execution_certainty_outcome_missing']}
+        'policy_authorization_coordination_not_integrated']}
 
 
 class PolicyMcpExecutionPreparation:

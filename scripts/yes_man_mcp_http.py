@@ -2,6 +2,7 @@
 import json
 import math
 import threading
+from yes_man_mcp_outcome import McpRemoteError
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -129,7 +130,7 @@ class StreamableHttpTransport:
                     not isinstance(error.get('message'), str)):
                 raise ValueError('Malformed MCP JSON-RPC error response.')
             # Never include server error messages/data, which may echo secrets.
-            raise RuntimeError('MCP JSON-RPC request failed with error code ' + str(error['code']) + '.')
+            raise McpRemoteError(error['code'])
         return response['result']
 
     def initialize(self, timeout=10):

@@ -7,6 +7,7 @@ import select
 import subprocess
 import threading
 import time
+from yes_man_mcp_outcome import McpRemoteError, McpResponseTimeout
 
 
 class StdioTransport:
@@ -324,10 +325,14 @@ class StdioTransport:
                         continue
                 if time.monotonic() >= deadline:
                     self._pending_responses.append(response)
-                    raise TimeoutError('MCP request timed out.')
+                    result=response.get('result')
+                    application_error=(result.get('isError') if type(result) is dict and
+                                       type(result.get('isError')) is bool else None)
+                    raise McpResponseTimeout(remote_error='error' in response,
+                                             application_error=application_error)
                 if 'error' in response:
                     # Do not expose server error text/data, which may contain secrets.
-                    raise RuntimeError('MCP JSON-RPC request failed with error code ' + str(response['error']['code']) + '.')
+                    raise McpRemoteError(response['error']['code'])
                 return response['result']
         finally:
             self._request_lock.release()

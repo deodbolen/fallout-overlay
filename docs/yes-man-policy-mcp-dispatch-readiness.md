@@ -1,9 +1,9 @@
 # Policy MCP dispatch readiness
 
 Policy MCP dispatch remains disabled. Preparation and discovery never authorize
-execution. No Standard Mode dispatch, approval, transport or routing code was
-changed for this increment. This is a source inspection, not a tested readiness
-claim.
+execution. Standard Mode approval, permission and routing behavior is preserved;
+shared dispatch has optional restrictive guards and opt-in outcome metadata.
+This is a source inspection, not a tested readiness claim.
 
 ## Inspected interfaces
 
@@ -47,18 +47,39 @@ claim.
    The metadata reader is trusted application code. Guards cannot grant approval
    or bypass existing Always Ask consumption or permission checks. No Policy
    caller is wired to dispatch; execution-certainty handling is still required.
-3. Execution-certainty metadata from the actual dispatch boundary. A failure
-   before sending must be distinguishable from a failure after sending may have
-   begun. A completed remote call followed by cleanup failure must not become a
-   definite non-execution. The current dispatcher collapses most exceptions to
-   one RuntimeError; the coordinator then collapses these to `error`. It also
-   turns cancelled late results into `cancelled` without retaining send-phase
-   evidence. Its internal `attempted` flag is set before dispatcher validation
-   and therefore is not proof that `tools/call` was sent.
+3. Implemented with `McpExecutionEvidence` at the actual dispatcher boundary:
+   `definitely_not_sent` until `transport.request('tools/call', ...)` is about to
+   be entered; `uncertain_send` from that attempt until a validated ID-matched
+   result or JSON-RPC error; `confirmed_response` once that response is known.
+   An attempt is conservatively uncertain even if a transport subsequently fails
+   before writing. Neither worker startup nor initialization marks tools/call
+   as attempted. There is no inference of definite non-execution after entry.
 
-The remaining execution-certainty contract requires changes to shared
-authorization/dispatch interfaces. It cannot be supplied by a wrapper around the existing
-preparation result. No permissive validator,
+   Both transports now use the sanitized RuntimeError subtype `McpRemoteError`
+   for validated matching JSON-RPC errors, preserving their existing messages.
+   The dispatcher distinguishes these from transport/malformed-response errors.
+   A matching stdio response received at an expired deadline raises the existing
+   timeout category through `McpResponseTimeout`, carrying only response-kind
+   and application-error evidence. The timeout remains a failure while certainty
+   remains confirmed_response; raw response content is not attached to errors.
+   Result return values remain unchanged. Direct callers may supply an evidence
+   object; raised invocation/cancellation/cleanup exceptions also carry a
+   secret-free `execution_evidence` dictionary. Evidence is monotonic and never
+   reset by later cancellation or cleanup failure.
+
+   `coordinate_tool_invocation(..., include_execution_evidence=True)` includes
+   `execution_certainty`, `response_kind` (result/jsonrpc_error/null) and
+   `application_error` (the MCP result's boolean isError, otherwise null).
+   These fields survive a late cancellation changing callback status or a cleanup
+   error preventing result delivery. A confirmed response is NOT application
+   success: a result may contain isError=true or have an unknown application
+   outcome. Standard callback payloads are unchanged unless opted in. Existing
+   Standard routing/formatting does not forward these new fields automatically;
+   future Policy integration must explicitly request and retain them.
+
+The required shared interfaces now exist, but Policy preparation is still not
+connected to the existing authorization coordinator. That connection and its
+outcome handling remain a separate increment. No permissive validator,
 alternate authorization path or inferred execution success is installed.
 
 Future outcome handling must keep denied, definitely failed before execution,
