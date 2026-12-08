@@ -42,8 +42,9 @@ def classify_read_only_policy(conversation, *, manual_tool_selected=False):
 def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools):
     """Run a trusted simple_chat or reasoning path in the caller's worker.
 
-    path is exactly 'simple_chat' (personality only) or 'reasoning' (reasoning,
-    then personality). requires_tools is a mandatory APPLICATION classification:
+    path is exactly 'simple_chat' or 'reasoning'; both now produce a completed
+    reasoning answer followed by constrained personality decoration. The
+    classifier remains unchanged. requires_tools is an APPLICATION classification:
     True rejects before any model call. Do not derive either argument from raw
     model routing suggestions. This boundary cannot determine task requirements
     from natural-language text or provide evidence for external actions.
@@ -105,12 +106,12 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         continuation=PolicyModelContinuation(state,policy,context,read_only=True)
         snapshot=state.snapshot()
         classified={'request_id':snapshot['request_id'],'stage_id':None,
-                    'decision':'simple_chat' if path=='simple_chat' else 'reason'}
+                    'decision':'reason'}
         plan=continuation.reserve(classified)
         result=continuation.invoke(plan['stage_id'],history)
         context.raise_if_cancelled()
         if result.get('status')!='success': raise ValueError
-        if path=='reasoning':
+        if result['role']=='reasoning':
             # Fixed APPLICATION transition: never inspect model text for routing.
             plan=continuation.reserve({'request_id':snapshot['request_id'],
                                        'stage_id':plan['stage_id'],'decision':'answer'})
@@ -120,7 +121,7 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         final=state.snapshot()
         if final['status']!='completed' or result.get('role')!='personality': raise ValueError
         context.raise_if_cancelled()
-        return outcome('success',text=result['text'])
+        return outcome('success',text=result['text'],factual_answer=deepcopy(result['factual_answer']))
     except RequestCancelled:
         if state is not None: state.cancel()
         return outcome('cancelled')
