@@ -4,27 +4,43 @@ from pathlib import Path
 import re
 
 _OPENINGS=('',"Well, here's what I can tell you!", "Let's keep those facts straight!", 'Your RobCo answer is ready!')
-_SOCIAL_WORDS=frozenset("""hello hi hey greetings welcome back oh well there thanks thank you
-you're welcome i'm i am yes man your friendly cheerful enthusiastic helpful happy glad delighted
-robco style terminal assistant here and always to help assist how can may what would could
-like me do for today this a an the it it's is that's great wonderful lovely nice good
-morning afternoon evening day pleasure meet see again feeling feeling's fine very quite
-ready at service absolutely sure of course just with we let's shall all right doing
-my name little bit eager upbeat things going""".split())
-
-
 def _social_text(text):
-    """Closed social vocabulary, not an action/status keyword blacklist.
+    """Bounded conversational shape plus conservative risk-marker rejection.
 
-    No numbers, commands, tool names, arbitrary identifiers, negation or operation
-    status vocabulary is admitted. Unknown wording falls back conservatively.
+    This never grants low-risk classification; the application supplies that
+    separately. It is not a vocabulary allowlist or a semantic safety proof.
+    Operational/status text, identifiers, instructions and uncertain/negative
+    source content remain on the strict factual path. No text is repaired.
     """
-    if len(text)>2048: return False
+    if len(text)>2048 or len(text.splitlines())>4: return False
     normalized=text.replace('\u2019',"'").casefold()
-    if re.fullmatch(r"[a-z\s.,!?'\-]+",normalized) is None: return False
     if any(not char.isprintable() and char!='\n' for char in normalized): return False
-    words=re.findall(r"[a-z]+(?:'[a-z]+)?",normalized)
-    return bool(words) and len(words)<=160 and set(words)<=_SOCIAL_WORDS
+    if '\ufffd' in normalized or any(char.isdigit() for char in normalized): return False
+    # This application's greeting classifier is English-only. Do not attempt
+    # to classify untranslated action claims or homoglyph-obfuscated words.
+    if any(char.isalpha() and not char.isascii() for char in normalized): return False
+    if normalized.lstrip().startswith(('"',"'")): return False
+    # No code/markup, paths, addresses, key/value records or credential syntax.
+    if any(char in normalized for char in '`_{}[]<>|;=$@\\/:#*'): return False
+    if re.search(r'\b[\w-]+\.[a-z]{2,}\b',normalized): return False
+    words=re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?",normalized)
+    if not words or len(words)>160 or any(len(word)>24 for word in words): return False
+    if re.search(r'\b(?:token|secret|password|credential\w*|authorization|bearer|jwt|private\s+key|'
+                 r'mcp|api|tool\w*|server\w*|endpoint\w*|database\w*|file\w*|command\w*|'
+                 r'playlist\w*|profile\w*|series|episode\w*|account\w*|permission\w*)\b',normalized): return False
+    if re.search(r'\b(?:creat\w*|delet\w*|updat\w*|remov\w*|modif\w*|execut\w*|'
+                 r'install\w*|configur\w*|upload\w*|download\w*|retriev\w*|connect\w*|'
+                 r'discover\w*|search\w*|approv\w*|authoriz\w*|denied|denial|'
+                 r'completed?|succeed\w*|success\w*|failed?|failure|saved?|sent|wrote|written|'
+                 r'ran|checked|verified|found|fetched|processed|finished|done|handled|resolved|fixed)\b',normalized): return False
+    # Do not conceal denial/uncertainty or introduce actionable instructions.
+    if re.search(r"\b(?:no|not|never|cannot|can't|couldn't|didn't|don't|won't|unable|uncertain|"
+                 r"unknown|maybe|perhaps|possibly|probably|warning|limited|limitation\w*)\b",normalized): return False
+    if re.search(r"\b(?:you\s+(?:should|must|need\s+to)|(?:i|we)(?:'ve|\s+have|\s+already|\s+just|\s+will|'ll))\b",normalized): return False
+    if re.search(r'\b(?:i|we)\s+[a-z]+(?:ed|en)\b',normalized): return False
+    if re.search(r'(?:^|[.!?]\s+|\n)\s*(?:please\s+)?(?:run|execute|type|enter|click|open|close|'
+                 r'go|visit|copy|paste|press|use|call|send|create|delete|set|enable|disable|log\s+in|sign\s+in)\b',normalized): return False
+    return True
 
 
 def factual_answer_record(text, request_id, stage_id, evidence):
@@ -54,7 +70,7 @@ def checked_personality_output(text, record, *, low_risk=False):
 
     low_risk is trusted APPLICATION classification, never inferred from model
     output. Only that scope may accept different natural-language wording when
-    both source and rewrite fit a closed non-operational social vocabulary and
+    both source and rewrite pass bounded conversational safety checks and
     retain known character names. Nonempty operation evidence disallows it.
     This is a bounded presentation rule, not semantic-equivalence verification.
 
@@ -67,6 +83,7 @@ def checked_personality_output(text, record, *, low_risk=False):
     original=record['text']
     if type(low_risk) is not bool: raise ValueError
     if type(text) is not str or not text.strip() or len(text)>32768: raise ValueError
+    if any(not char.isprintable() and char not in '\n\t' for char in text) or '\ufffd' in text: raise ValueError
     if type(original) is not str or not original.strip() or len(original)>16384: raise ValueError
     if low_risk and record.get('evidence')==[] and _social_text(original) and _social_text(text):
         protected=(r'\byes[\s-]+man\b',r'\brobco\b',
