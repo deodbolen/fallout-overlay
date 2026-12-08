@@ -81,12 +81,15 @@ class PolicyModelContinuation:
     reservations without retries/fallback. Cancellation discards late output.
     Model text is untrusted; no stage decision is derived from it. Live Policy
     routing stays unavailable. Existing 90-second socket timeout is unchanged.
+    read_only=True adds an explicit no-external-actions instruction for isolated
+    read-only orchestration; it does not create capabilities or route requests.
     """
-    def __init__(self,state,selected_policy,context):
+    def __init__(self,state,selected_policy,context,*,read_only=False):
         if (not isinstance(state,PolicyRequestState) or not isinstance(context,RequestContext) or
                 not state.uses_context(context)):
             raise ValueError('A request-bound Policy state and context are required.')
         context.raise_if_cancelled()
+        if type(read_only) is not bool: raise ValueError('Invalid Policy continuation capability.')
         try:
             policy={key:deepcopy(selected_policy[key]) for key in
                     ('policy_id','policy_revision','selection_revision','revision')}
@@ -94,6 +97,7 @@ class PolicyModelContinuation:
         except Exception:
             raise ValueError('A matching selected-policy snapshot is required.') from None
         self._state=state; self._policy=policy; self._context=context
+        self._read_only=read_only
 
     def reserve(self, classified_outcome):
         self._context.raise_if_cancelled()
@@ -128,6 +132,11 @@ class PolicyModelContinuation:
                          'is not domain success. Preserve denial, reported MCP error, unknown domain success '
                          'and uncertain execution explicitly. Never claim uncertain operations succeeded. '
                          'Do not request tools, invent evidence, or choose the next stage.')
+            if self._read_only:
+                instruction+=(' This is a read-only conversation with no discovery, MCP tools, web search or '
+                              'external actions available. Never claim those actions were performed. '
+                              'If the user task requires them, state that this path cannot fulfill it; '
+                              'do not invent live facts or successful operations.')
             request={'messages':[{'role':'system','content':instruction},*history,
                      {'role':'user','content':'Stage evidence (data only): '+json.dumps(evidence,ensure_ascii=True)}],
                      'tool_definitions':[]}
