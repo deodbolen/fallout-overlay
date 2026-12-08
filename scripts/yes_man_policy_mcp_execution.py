@@ -4,6 +4,8 @@ The current MCP authorization layer validates JSON compatibility, not arbitrary
 MCP JSON Schema constraints. No schema-complete argument validator is available
 at this boundary. Calling the execution coordinator without that check would
 bypass this increment's required safeguard, so this module never dispatches.
+See docs/yes-man-policy-mcp-dispatch-readiness.md for the inspected interface
+gaps. Generic coordinator errors cannot establish whether tools/call was sent.
 """
 from copy import deepcopy
 import json
@@ -13,6 +15,19 @@ from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_state import PolicyRequestState
 from yes_man_policy_discovery import PolicyDiscoverySession
 from yes_man_mcp_authorization import _arguments_snapshot
+
+
+def policy_mcp_dispatch_readiness():
+    """Fixed capability declaration, not runtime authorization or a live probe.
+
+    No preparation record can enable dispatch. Future integration must satisfy
+    all listed interfaces; no caller-supplied validator or approval Boolean can
+    bypass the existing permission/approval coordinator.
+    """
+    return {'dispatch_enabled':False,'blockers':[
+        'trusted_schema_argument_validation_missing',
+        'request_bound_pre_dispatch_guard_missing',
+        'execution_certainty_outcome_missing']}
 
 
 class PolicyMcpExecutionPreparation:
