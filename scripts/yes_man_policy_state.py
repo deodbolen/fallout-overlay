@@ -115,6 +115,16 @@ class PolicyRequestState:
             self._active()
             stage.update(status='completed',output=owned)
 
+    def claim_model_stage(self, token, *, expected_snapshot):
+        """Burn one already-budgeted reasoning/final model invocation, no I/O."""
+        with self._lock:
+            stage=self._pending(token)
+            if expected_snapshot!=self.snapshot(): raise ValueError('Policy model stage is stale.')
+            if (stage['role'] not in ('reasoning','personality') or stage['costs']['model_requests']!=1 or
+                    stage.get('model_invocation_claimed')):
+                raise ValueError('Policy model stage is not reserved or was already invoked.')
+            stage['model_invocation_claimed']=True
+
     def fail_stage(self, token):
         with self._lock:
             self._pending(token)['status']='failed'
