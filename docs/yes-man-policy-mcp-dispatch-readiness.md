@@ -17,12 +17,13 @@ claim.
   and single-use `InvocationApproval`. Its completion statuses are `success`,
   `denied`, `cancelled` and `error`.
 - `invoke_authorized_tool()` rechecks saved permissions and connection identity
-  after initialization, immediately before its one `tools/call` request. It has
-  no Policy handoff/stage validation callback at that point.
+  after initialization, immediately before its one `tools/call` request. Its
+  optional trusted `pre_dispatch_guard` now restricts that boundary after existing
+  approval consumption. Absent guards preserve the Standard path.
 - `PolicyDiscoverySession._claim_execution_preparation()` checks the issued
   handoff and consumes reserved capacity. That check happens during preparation,
-  before any future approval delay; it cannot prove the handoff is still current
-  immediately before a later dispatch.
+  before any future approval delay. The Policy preparation guard repeats these
+  checks without allocating another reservation at the actual dispatch boundary.
 
 ## Required interfaces before connecting execution
 
@@ -36,12 +37,16 @@ claim.
    reference resolution, default insertion, coercion or argument repair.
    A claimed reservation stays consumed if validation fails. Validation does
    not authorize dispatch or satisfy Always Ask. Standard validation is unchanged.
-2. A trusted optional pre-dispatch guard in the existing authorized dispatcher,
-   after approval and initialization and before `tools/call`. It must reject a
-   cancelled request, changed discovery metadata, revoked selection, stale
-   handoff/stage, or exhausted/already-consumed invocation reservation. It must
-   not replace saved permission checks or single-use user approval. Standard
-   callers must retain their existing behavior when the guard is absent.
+2. Implemented as `PolicyMcpExecutionPreparation.make_pre_dispatch_guard()` and
+   the optional `pre_dispatch_guard` argument forwarded by the existing
+   coordinator to the dispatcher. Only an internally stored schema-validated
+   preparation can issue a guard. Its first use permanently burns it, including
+   cancellation or rejection. It checks exact context/arguments/identity/current
+   authorization, session-issued handoff, pending stage and reserved capacity,
+   current policy revisions, fresh discovery metadata and the exact schema.
+   The metadata reader is trusted application code. Guards cannot grant approval
+   or bypass existing Always Ask consumption or permission checks. No Policy
+   caller is wired to dispatch; execution-certainty handling is still required.
 3. Execution-certainty metadata from the actual dispatch boundary. A failure
    before sending must be distinguishable from a failure after sending may have
    begun. A completed remote call followed by cleanup failure must not become a
@@ -51,8 +56,8 @@ claim.
    evidence. Its internal `attempted` flag is set before dispatcher validation
    and therefore is not proof that `tools/call` was sent.
 
-The remaining two contracts require changes to shared authorization/dispatch
-interfaces. They cannot be supplied by a wrapper around the existing
+The remaining execution-certainty contract requires changes to shared
+authorization/dispatch interfaces. It cannot be supplied by a wrapper around the existing
 preparation result. No permissive validator,
 alternate authorization path or inferred execution success is installed.
 

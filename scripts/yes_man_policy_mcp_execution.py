@@ -2,14 +2,14 @@
 
 Policy preparation validates a strict, bounded JSON Schema subset and rejects
 all unsupported schema features. This never grants authorization. Required
-pre-dispatch continuity and outcome-certainty interfaces are still missing,
-so this module never dispatches.
+outcome-certainty handling is still missing, so this module never dispatches.
 See docs/yes-man-policy-mcp-dispatch-readiness.md for the inspected interface
 gaps. Generic coordinator errors cannot establish whether tools/call was sent.
 """
 from copy import deepcopy
 import json
 import threading
+from uuid import uuid4
 
 from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_state import PolicyRequestState
@@ -26,7 +26,6 @@ def policy_mcp_dispatch_readiness():
     bypass the existing permission/approval coordinator.
     """
     return {'dispatch_enabled':False,'blockers':[
-        'request_bound_pre_dispatch_guard_missing',
         'execution_certainty_outcome_missing']}
 
 
@@ -60,6 +59,7 @@ class PolicyMcpExecutionPreparation:
         self._context=context
         self._lock=threading.Lock()
         self._outcomes=[]
+        self._prepared={}
 
     def prepare(self, handoff, canonical_name, arguments, current_discovery_metadata):
         context=self._context
@@ -76,8 +76,12 @@ class PolicyMcpExecutionPreparation:
                 self._outcomes.append({'status':'prepared','execution_attempted':False,
                                        'schema_validated':True,
                                        'blocker':'guarded_authorization_dispatch_not_integrated'})
-                return dict(claim,status='prepared',execution_authorized=False,
-                            schema_validated=True,arguments=proposed)
+                prepared=dict(claim,status='prepared',execution_authorized=False,
+                              schema_validated=True,arguments=proposed,preparation_id=uuid4().hex)
+                self._prepared[prepared['preparation_id']]={'prepared':deepcopy(prepared),
+                    'handoff':deepcopy(handoff),'canonical_name':canonical_name,
+                    'guard_issued':False,'guard_used':False}
+                return prepared
             except RequestCancelled:
                 self._outcomes.append({'status':'cancelled','execution_attempted':False})
                 raise
@@ -89,3 +93,51 @@ class PolicyMcpExecutionPreparation:
     def snapshot(self):
         with self._lock:
             return deepcopy(self._outcomes)
+
+    def make_pre_dispatch_guard(self, prepared, current_discovery_metadata):
+        """Issue one restricting guard for the EXISTING authorized dispatcher.
+
+        current_discovery_metadata is a trusted zero-argument cache reader, called
+        at guard time after approval/initialization, never a model-supplied value.
+        The coordinator must still obtain/consume existing user approval and
+        enforce permissions. This guard cannot authorize, dispatch, retry, or
+        enable Policy execution. A used/rejected guard is never reusable.
+        """
+        context=self._context
+        context.raise_if_cancelled()
+        with self._lock:
+            if type(prepared) is not dict or not callable(current_discovery_metadata):
+                raise ValueError('A current prepared call and trusted discovery reader are required.')
+            record=self._prepared.get(prepared.get('preparation_id'))
+            if record is None or record['guard_issued'] or record['prepared']!=prepared:
+                raise ValueError('Policy preparation is stale, unknown, or already guarded.')
+            record['guard_issued']=True
+
+        def guard(canonical_name, arguments, mapping, supplied_context, authorization):
+            with self._lock:
+                if record['guard_used']: raise ValueError('Policy dispatch guard is already consumed.')
+                # Burn before any recheck, including cancellation or uncertainty.
+                record['guard_used']=True
+                try:
+                    context.raise_if_cancelled()
+                    stored=record['prepared']
+                    if (supplied_context is not context or canonical_name!=record['canonical_name'] or
+                            mapping!=stored['tool_mapping'] or
+                            _arguments_snapshot(arguments)!=_arguments_snapshot(stored['arguments'])):
+                        raise ValueError
+                    binding=stored['tool_mapping'][canonical_name]
+                    if authorization!=binding: raise ValueError
+                    claim=self._session._claim_execution_preparation(self._state,record['handoff'],
+                        canonical_name,current_discovery_metadata(),_recheck=True)
+                    if any(claim[key]!=stored[key] for key in ('definition','tool_mapping','request_id','stage_id')):
+                        raise ValueError
+                    validate_policy_mcp_arguments(arguments,claim['definition']['function']['parameters'])
+                    context.raise_if_cancelled()
+                    self._outcomes.append({'status':'guard_passed','execution_attempted':False})
+                    return True
+                except RequestCancelled:
+                    raise
+                except Exception:
+                    context.raise_if_cancelled()
+                    raise ValueError('Policy pre-dispatch continuity could not be confirmed.') from None
+        return guard

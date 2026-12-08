@@ -245,7 +245,8 @@ class PolicyDiscoverySession:
         finally:
             self._lock.release()
 
-    def _claim_execution_preparation(self, state, handoff, canonical_name, current_discovery_metadata):
+    def _claim_execution_preparation(self, state, handoff, canonical_name, current_discovery_metadata,
+                                     *, _recheck=False):
         """Single-use metadata claim only; NEVER an execution authorization."""
         context=self._context
         context.raise_if_cancelled()
@@ -261,7 +262,10 @@ class PolicyDiscoverySession:
             if (snapshot['status']!='pending' or snapshot['request_id']!=handoff['stage']['request_id'] or
                     stage['id']!=stage_id or stage['role']!='tool_execution' or stage['status']!='pending'):
                 raise ValueError
-            if canonical_name in issued['claims'] or len(issued['claims'])>=stage['costs']['mcp_calls']:
+            if _recheck:
+                if canonical_name not in issued['claims'] or len(issued['claims'])>stage['costs']['mcp_calls']:
+                    raise ValueError
+            elif canonical_name in issued['claims'] or len(issued['claims'])>=stage['costs']['mcp_calls']:
                 raise ValueError
             if canonical_name not in handoff['tool_mapping']: raise ValueError
             if build_policy_tool_registry(current_discovery_metadata)!=self._registry: raise ValueError
@@ -276,6 +280,6 @@ class PolicyDiscoverySession:
                 raise ValueError
             definition=next(row for row in selected['definitions'] if row['function']['name']==canonical_name)
             context.raise_if_cancelled()
-            issued['claims'].add(canonical_name)
+            if not _recheck: issued['claims'].add(canonical_name)
             return deepcopy({'definition':definition,'tool_mapping':{canonical_name:handoff['tool_mapping'][canonical_name]},
                              'request_id':snapshot['request_id'],'stage_id':stage_id})

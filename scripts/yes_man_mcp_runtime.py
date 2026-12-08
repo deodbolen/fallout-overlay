@@ -97,7 +97,8 @@ def stage_mcp_tool_definitions(model_records, registry):
 
 
 def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
-                                context, on_complete, *, schedule=None, request_approval=None):
+                                context, on_complete, *, schedule=None, request_approval=None,
+                                pre_dispatch_guard=None):
     """Coordinate one trusted invocation asynchronously; return its fresh ID.
 
     on_complete(outcome) runs once on the GTK main loop. Outcomes contain
@@ -166,7 +167,9 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                 raise ValueError
             result = invoke_authorized_tool(model_tool_name, proposed, mapping,
                                             context=request_context,
-                                            invocation_id=invocation_id, approval=approval)
+                                            invocation_id=invocation_id, approval=approval,
+                                            **({'pre_dispatch_guard':pre_dispatch_guard}
+                                               if pre_dispatch_guard is not None else {}))
             complete('success', result)
         except RequestCancelled:
             complete('cancelled')
@@ -230,11 +233,14 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
 
 
 def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=None,
-                           *, invocation_id=None, approval=None):
+                           *, invocation_id=None, approval=None, pre_dispatch_guard=None):
     """Execute one currently permitted invocation, without retries.
 
     Always Ask requires a trusted, exact single-use InvocationApproval. It is
     consumed before transport construction and never restored after failure.
+    Optional trusted pre_dispatch_guard may only restrict execution. It runs
+    after approval consumption, initialization and current permission checks,
+    immediately before tools/call; only an exact True permits continuation.
 
     Cancellation is cooperative between blocking transport operations. Each
     protocol operation uses the existing ten-second transport timeout; HTTP's
@@ -280,6 +286,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
             return server
 
         checkpoint()
+        if pre_dispatch_guard is not None and not callable(pre_dispatch_guard): raise ValueError
         if not isinstance(arguments, dict):
             raise ValueError
         check_json(arguments)
@@ -312,6 +319,11 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         if any(latest.get(field) != server.get(field) for field in identity_fields):
             raise ValueError
         checkpoint()
+        if pre_dispatch_guard is not None:
+            if pre_dispatch_guard(model_tool_name,deepcopy(proposed),deepcopy(mapping),
+                                  context,dict(current)) is not True:
+                raise ValueError
+            checkpoint()
         result = transport.request('tools/call', {
             'name': authorization['tool_name'], 'arguments': proposed}, timeout=10)
         checkpoint()
