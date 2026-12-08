@@ -1,9 +1,9 @@
-"""Fail-closed preparation only: Policy MCP execution is NOT connected.
+"""Request-local Policy MCP preparation and existing-coordinator integration.
 
 Policy preparation validates a strict, bounded JSON Schema subset and rejects
-all unsupported schema features. This never grants authorization. Required
-the existing guarded authorization coordinator is not wired here, so this
-module never dispatches.
+all unsupported schema features. This never grants authorization. Explicit
+internal dispatch reuses the existing guarded approval coordinator; the live
+Policy conversation route remains unavailable.
 See docs/yes-man-policy-mcp-dispatch-readiness.md for the inspected interface
 contracts. Future Policy integration must request execution-certainty metadata.
 """
@@ -26,12 +26,11 @@ def policy_mcp_dispatch_readiness():
     all listed interfaces; no caller-supplied validator or approval Boolean can
     bypass the existing permission/approval coordinator.
     """
-    return {'dispatch_enabled':False,'blockers':[
-        'policy_authorization_coordination_not_integrated']}
+    return {'dispatch_enabled':True,'policy_route_enabled':False,'blockers':[]}
 
 
 class PolicyMcpExecutionPreparation:
-    """Request-scoped, single-use preparation for a future authorized executor.
+    """Request-scoped preparation and optional internal authorized submission.
 
     prepare(handoff, canonical_name, arguments, current_discovery_metadata)
     accepts only a session-issued, unchanged, current handoff for this state.
@@ -43,8 +42,8 @@ class PolicyMcpExecutionPreparation:
     schema_validated: True, arguments, definition, tool_mapping, request_id,
     stage_id}. The exact claimed definition is validated; unsupported schemas
     reject rather than bypass checks. This is NOT dispatch-ready: the guarded
-    existing approval coordinator integration remains mandatory. No approval
-    prompt, tool/model request, subprocess or network operation is performed.
+    dispatch() must still pass through the existing approval coordinator.
+    prepare() performs no approval prompt, tool/model request or network work.
 
     snapshot() returns fixed structured summaries only, without arguments,
     schemas, results, credentials or connection configuration. Arguments in a
@@ -76,7 +75,7 @@ class PolicyMcpExecutionPreparation:
                 context.raise_if_cancelled()
                 self._outcomes.append({'status':'prepared','execution_attempted':False,
                                        'schema_validated':True,
-                                       'blocker':'guarded_authorization_dispatch_not_integrated'})
+                                       'execution_authorized':False})
                 prepared=dict(claim,status='prepared',execution_authorized=False,
                               schema_validated=True,arguments=proposed,preparation_id=uuid4().hex)
                 self._prepared[prepared['preparation_id']]={'prepared':deepcopy(prepared),
@@ -142,3 +141,123 @@ class PolicyMcpExecutionPreparation:
                     context.raise_if_cancelled()
                     raise ValueError('Policy pre-dispatch continuity could not be confirmed.') from None
         return guard
+
+    def dispatch(self, prepared, current_discovery_metadata, dialog, on_complete,
+                 *, schedule=None, request_approval=None):
+        """Submit one stored prepared call to the existing approval coordinator.
+
+        Returns its invocation ID; on_complete(outcome) uses the coordinator's
+        main-loop scheduler (or trusted supplied scheduler). Outcomes retain
+        success/denied/cancelled/error plus execution_certainty, response_kind,
+        application_error and application_status. A received response alone is
+        never application success: no_mcp_error_reported requires a valid MCP
+        result content list and explicit isError=false; missing flags remain
+        unknown. Domain-level success still requires interpreting the result.
+        Raw results are delivered only for uncancelled valid result responses;
+        they are untrusted tool data, never authorization or instructions.
+
+        Once submitted, a preparation/guard is permanently unavailable for
+        resubmission, including denial, error, cancellation and uncertain send.
+        No execution retry is installed. Uncertain/error outcomes fail the stage
+        conservatively; request cancellation remains on the original context.
+        This internal method does not activate the live Policy conversation.
+        """
+        if not callable(on_complete): raise ValueError('A completion callback is required.')
+        if schedule is not None and not callable(schedule): raise ValueError('Invalid completion scheduler.')
+        if request_approval is not None and not callable(request_approval): raise ValueError('Invalid approval adapter.')
+        context=self._context
+        context.raise_if_cancelled()
+        guard=self.make_pre_dispatch_guard(prepared,current_discovery_metadata)
+        with self._lock:
+            record=self._prepared[prepared['preparation_id']]
+            stored=deepcopy(record['prepared'])
+            if record.get('submitted'): raise ValueError('Policy preparation was already submitted.')
+            # Burn before anything can launch asynchronous work. Exceptions do
+            # not reopen this reservation or single-use guard.
+            record['submitted']=True
+        completion_lock=threading.Lock()
+        completed=False
+
+        def deliver(raw):
+            nonlocal completed
+            with completion_lock:
+                if completed: return
+                completed=True
+            outcome={'status':'error','execution_certainty':'uncertain_send',
+                     'response_kind':None,'application_error':None,'application_status':'unknown',
+                     'request_id':stored['request_id'],'stage_id':stored['stage_id'],
+                     'preparation_id':stored['preparation_id']}
+            try:
+                if type(raw) is not dict or raw.get('status') not in ('success','denied','cancelled','error'): raise ValueError
+                certainty=raw.get('execution_certainty')
+                kind=raw.get('response_kind')
+                app_error=raw.get('application_error')
+                if certainty not in ('definitely_not_sent','confirmed_response','uncertain_send'): raise ValueError
+                if kind not in (None,'result','jsonrpc_error') or (app_error is not None and type(app_error) is not bool): raise ValueError
+                if (certainty=='confirmed_response')!=(kind is not None): raise ValueError
+                if app_error is not None and kind!='result': raise ValueError
+                outcome.update(status=raw['status'],execution_certainty=certainty,response_kind=kind,
+                               application_error=app_error)
+                invocation_id=raw.get('invocation_id')
+                if type(invocation_id) is str and invocation_id: outcome['invocation_id']=invocation_id
+                if outcome['status']=='denied' and certainty!='definitely_not_sent': raise ValueError
+                if context.is_cancelled(): outcome['status']='cancelled'
+                if outcome['status']=='success':
+                    if certainty!='confirmed_response' or kind!='result': raise ValueError
+                    result=json.loads(_arguments_snapshot(raw['result']))
+                    content=result.get('content')
+                    if (type(content) is not list or any(type(item) is not dict or
+                            type(item.get('type')) is not str for item in content)):
+                        raise ValueError
+                    if 'isError' in result and type(result['isError']) is not bool: raise ValueError
+                    if result.get('isError') is not app_error: raise ValueError
+                    outcome['application_status']=('reported_error' if app_error is True else
+                                                   'no_mcp_error_reported' if app_error is False else 'unknown')
+                    outcome['result']=result
+                elif kind=='jsonrpc_error' or app_error is True:
+                    outcome['application_status']='reported_error'
+            except Exception:
+                outcome['status']='error'
+                outcome.pop('result',None)
+            if context.is_cancelled():
+                outcome['status']='cancelled'
+                outcome.pop('result',None)
+            if outcome['status']=='error':
+                outcome['error']='Policy MCP invocation failed or its outcome could not be confirmed. No retry was attempted.'
+            if outcome['execution_certainty']=='uncertain_send' or outcome['status']=='error':
+                try: self._state.fail_stage(stored['stage_id'])
+                except (ValueError,RequestCancelled): pass
+            with self._lock:
+                self._outcomes.append({key:value for key,value in outcome.items() if key!='result'})
+            on_complete(outcome)
+
+        def schedule_failure(raw):
+            def finish():
+                deliver(raw)
+                return False
+            if schedule is None:
+                from gi.repository import GLib
+                GLib.idle_add(finish)
+            else: schedule(finish)
+
+        try:
+            claim=self._session._claim_execution_preparation(self._state,record['handoff'],
+                record['canonical_name'],current_discovery_metadata(),_recheck=True)
+            if any(claim[key]!=stored[key] for key in ('definition','tool_mapping','request_id','stage_id')): raise ValueError
+            validate_policy_mcp_arguments(stored['arguments'],claim['definition']['function']['parameters'])
+            context.raise_if_cancelled()
+        except Exception:
+            schedule_failure({'status':'cancelled' if context.is_cancelled() else 'error',
+                              'execution_certainty':'definitely_not_sent','response_kind':None,'application_error':None})
+            return None
+        try:
+            from yes_man_mcp_runtime import coordinate_tool_invocation
+            return coordinate_tool_invocation(record['canonical_name'],stored['arguments'],stored['tool_mapping'],
+                dialog,context,deliver,schedule=schedule,request_approval=request_approval,
+                pre_dispatch_guard=guard,include_execution_evidence=True)
+        except Exception:
+            # If the coordinator raised while scheduling/launching, do not infer
+            # non-execution: a worker may already own this invocation.
+            schedule_failure({'status':'cancelled' if context.is_cancelled() else 'error',
+                              'execution_certainty':'uncertain_send','response_kind':None,'application_error':None})
+            return None

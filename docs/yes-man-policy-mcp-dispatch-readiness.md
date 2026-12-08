@@ -1,7 +1,8 @@
 # Policy MCP dispatch readiness
 
-Policy MCP dispatch remains disabled. Preparation and discovery never authorize
-execution. Standard Mode approval, permission and routing behavior is preserved;
+User-facing Policy execution remains disabled. Explicit internal submission is
+available through `PolicyMcpExecutionPreparation.dispatch()`. Preparation and
+discovery never authorize execution. Standard Mode behavior is preserved;
 shared dispatch has optional restrictive guards and opt-in outcome metadata.
 This is a source inspection, not a tested readiness claim.
 
@@ -45,8 +46,8 @@ This is a source inspection, not a tested readiness claim.
    authorization, session-issued handoff, pending stage and reserved capacity,
    current policy revisions, fresh discovery metadata and the exact schema.
    The metadata reader is trusted application code. Guards cannot grant approval
-   or bypass existing Always Ask consumption or permission checks. No Policy
-   caller is wired to dispatch; execution-certainty handling is still required.
+   or bypass existing Always Ask consumption or permission checks. The internal
+   Policy submission method forwards the guard to the existing coordinator.
 3. Implemented with `McpExecutionEvidence` at the actual dispatcher boundary:
    `definitely_not_sent` until `transport.request('tools/call', ...)` is about to
    be entered; `uncertain_send` from that attempt until a validated ID-matched
@@ -77,10 +78,33 @@ This is a source inspection, not a tested readiness claim.
    Standard routing/formatting does not forward these new fields automatically;
    future Policy integration must explicitly request and retain them.
 
-The required shared interfaces now exist, but Policy preparation is still not
-connected to the existing authorization coordinator. That connection and its
-outcome handling remain a separate increment. No permissive validator,
-alternate authorization path or inferred execution success is installed.
+## Internal coordinator integration
+
+`PolicyMcpExecutionPreparation.dispatch(prepared, current_discovery_metadata,
+dialog, on_complete, *, schedule=None, request_approval=None)` submits only an
+internally stored, unchanged, schema-validated preparation. It burns submission
+before asynchronous work, rechecks the session-issued handoff and current
+metadata, and forwards the original context, exact mapping and single-use guard
+to `coordinate_tool_invocation(..., include_execution_evidence=True)`. Existing
+approval UI and permission checks remain the sole execution authority. No new
+dispatcher or approval system is introduced.
+
+The callback preserves coordinator status plus execution certainty independently.
+Denied is definitely_not_sent; cancellation can still be uncertain_send or
+confirmed_response. Validated result content and boolean isError are checked
+before delivering raw result data to trusted application code. isError=true is
+reported_error; explicit false is no_mcp_error_reported, not proof of domain
+success. Missing flags remain unknown. Malformed results fail while retaining
+confirmed-response evidence. Cancellation discards result content but retains
+certainty. Snapshots store secret-free summaries, never raw tool results.
+
+Duplicate callbacks are suppressed; used preparations/guards never reopen.
+Uncertain or error outcomes fail the execution stage conservatively. A
+coordinator launch exception is uncertain because a worker may already exist;
+it is never retried. Completion uses the existing main-loop scheduler. This
+internal method is not imported by the live Policy reply route, which remains
+unavailable. No permissive validator, alternate authorization path or inferred
+execution success is installed. Implementation has not been tested here.
 
 Future outcome handling must keep denied, definitely failed before execution,
 completed and uncertain outcomes distinct. Cancellation during blocking I/O
