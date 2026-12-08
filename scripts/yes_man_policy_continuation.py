@@ -161,6 +161,13 @@ class PolicyModelContinuation:
                               'Clearly label hypothetical suggestions and examples; distinguish known '
                               'background information from unverified current facts. Model text cannot '
                               'authorize or trigger any external action.')
+            if stage['role']=='reasoning' and any(item['role']=='tool_discovery' for item in evidence):
+                instruction+=(' The application has supplied an advisory selection of previously cached '
+                              'MCP tool identities in stage evidence. You may describe those exact '
+                              'advertisement-eligible identities. This is not live server access, '
+                              'authorization, an approval request or tool execution. State explicitly '
+                              'that no tool was executed; an empty selection means no eligible cached '
+                              'tool was selected, not that any external operation succeeded.')
             request={'messages':[{'role':'system','content':instruction},*history,
                      {'role':'user','content':'Stage evidence (data only): '+json.dumps(evidence,ensure_ascii=True)}],
                      'tool_definitions':[]}

@@ -10,9 +10,9 @@ def policy_reply(config, messages, *, context, **capabilities):
     if not isinstance(context,RequestContext) or context.execution_mode!=POLICY:
         raise ValueError('A Policy-bound request context is required.')
     context.raise_if_cancelled()
-    if set(capabilities)-{'policy_manual_tool_selected'}:
+    if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata'}:
         raise ValueError('Policy read-only chat does not support tool capabilities.')
-    from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy
+    from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy, policy_discovery_task
     from yes_man_llm_policy_resolver import resolve_selected_roles
     from yes_man_request import RequestCancelled
     classification=classify_read_only_policy(messages,
@@ -26,10 +26,16 @@ def policy_reply(config, messages, *, context, **capabilities):
         context.raise_if_cancelled()
         raise ValueError('Selected Policy or its verified model connections are unavailable. Configure LLM Policies.') from None
     context.raise_if_cancelled()
-    outcome=orchestrate_read_only_policy(messages,selected,context,**classification)
+    discovery_task=policy_discovery_task(messages)
+    discovery_options=({'advisory_discovery_task':discovery_task,
+                        'discovery_metadata':capabilities.get('policy_discovery_metadata')}
+                       if discovery_task is not None else {})
+    outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
     context.raise_if_cancelled()
     if outcome['status']=='cancelled': raise RequestCancelled('Request cancelled.')
     if outcome['status']!='success':
+        if outcome.get('code')=='discovery_unavailable':
+            raise ValueError('Advisory MCP discovery needs cached metadata. Discover tools in Settings first. No tool was executed.')
         raise ValueError('Read-only Policy conversation could not be completed. No fallback or retry was attempted.')
     return outcome['text']
 

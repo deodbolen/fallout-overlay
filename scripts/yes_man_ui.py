@@ -1413,6 +1413,7 @@ def chat(nav):
                             capabilities['manual_mcp_call']=manual
                         if context.execution_mode==execution_mode.POLICY:
                             capabilities['policy_manual_tool_selected']=manual is not None
+                            capabilities['policy_discovery_metadata']=discovery
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)

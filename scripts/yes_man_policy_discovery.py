@@ -103,7 +103,7 @@ class PolicyDiscoverySession:
     must still be enforced by any future execution layer. Errors are fixed
     sanitized {status: 'error', error}. RequestCancelled propagates.
     """
-    def __init__(self, context, discovery_metadata, *, limit=5, max_requests=3):
+    def __init__(self, context, discovery_metadata, *, limit=5, max_requests=3, selected_policy=None):
         if not isinstance(context,RequestContext):
             raise ValueError('A Policy request context is required.')
         context.raise_if_cancelled()
@@ -112,7 +112,13 @@ class PolicyDiscoverySession:
             raise ValueError('Invalid Policy discovery lifecycle configuration.')
         try:
             self._registry=build_policy_tool_registry(discovery_metadata)
-            resolved=resolve_selected_roles()
+            if selected_policy is None:
+                resolved=resolve_selected_roles()
+            else:
+                resolved=resolve_selected_roles(expected_revision=selected_policy['revision'],
+                    expected_policy_revision=selected_policy['policy_revision'],
+                    expected_selection_revision=selected_policy['selection_revision'])
+                if resolved['policy_id']!=selected_policy['policy_id']: raise ValueError
             self._policy={key:deepcopy(resolved[key]) for key in
                           ('policy_id','policy_revision','selection_revision','revision')}
             context.raise_if_cancelled()

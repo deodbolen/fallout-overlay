@@ -39,7 +39,27 @@ def classify_read_only_policy(conversation, *, manual_tool_selected=False):
     return {'path':path,'requires_tools':False}
 
 
-def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools):
+def policy_discovery_task(conversation):
+    """Explicit user intent for advisory metadata only; never tool execution.
+
+    No model decides this route. General requests remain on the unchanged
+    read-only path; automatic inference of tool requirements is not enabled.
+    """
+    if type(conversation) is not list or not conversation: raise ValueError
+    latest=conversation[-1]
+    if type(latest) is not dict or latest.get('role')!='user' or type(latest.get('content')) is not str:
+        raise ValueError('Policy discovery requires a current text request.')
+    text=latest['content'].strip()
+    for prefix in ('discover mcp tools for ','find mcp tools for '):
+        if text.casefold().startswith(prefix):
+            task=text[len(prefix):].strip()
+            if not task or len(task)>16384: raise ValueError('Supply a bounded task for advisory MCP discovery.')
+            return task
+    return None
+
+
+def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools,
+                                  advisory_discovery_task=None, discovery_metadata=None):
     """Run a trusted simple_chat or reasoning path in the caller's worker.
 
     path is exactly 'simple_chat' or 'reasoning'; both now produce a completed
@@ -54,14 +74,17 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
     trusted revision snapshot with policy_id, policy_revision,
     selection_revision, revision; supplied connection objects are ignored.
     One state uses the original Policy context, six model requests maximum,
-    zero discovery requests and zero MCP calls. Each path is a fixed sequence,
+    zero MCP calls. Explicit advisory discovery has three discovery requests
+    available and performs one budgeted metadata selection; normal chat keeps
+    zero discovery budget and its original sequence. Each path is fixed,
     never a retry/continuation loop or model-selected workflow.
 
     Return {status: success, text, request_id}, {status: error, error,
     request_id?}, or {status: cancelled, request_id?}. No intermediate model
     text, connection settings, history or raw exception is returned on failure.
     A final personality answer is model text, not proof of tool authorization
-    or domain success. No discovery, tools, searches or other actions execute.
+    or domain success. No live server discovery, tools, searches or other
+    external actions execute; the explicit advisory path selects cached metadata.
     The existing Policy reply route uses this read-only helper; Standard does not.
     """
     state=None
@@ -79,6 +102,11 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             return outcome('error',error='A trusted read-only conversation classification is required.')
         if requires_tools:
             return outcome('error',error='This read-only Policy conversation cannot perform tool operations or external actions.')
+        if advisory_discovery_task is not None:
+            if (type(advisory_discovery_task) is not str or not advisory_discovery_task.strip() or
+                    len(advisory_discovery_task)>16384): raise ValueError
+            if type(discovery_metadata) is not dict or not discovery_metadata:
+                return outcome('error',code='discovery_unavailable',error='No cached MCP discovery metadata is available.')
         if type(conversation) is not list or not conversation or len(conversation)>32: raise ValueError
         history=[]
         for message in conversation:
@@ -102,7 +130,7 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         del current  # Never copy resolved credentials into request state.
         context.raise_if_cancelled()
         state=PolicyRequestState(policy['policy_id'],context,model_requests=6,
-                                 discovery_requests=0,mcp_calls=0)
+                                 discovery_requests=3 if advisory_discovery_task is not None else 0,mcp_calls=0)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True,
                                              low_risk_personality=path=='simple_chat')
         snapshot=state.snapshot()
@@ -112,6 +140,25 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         result=continuation.invoke(plan['stage_id'],history)
         context.raise_if_cancelled()
         if result.get('status')!='success': raise ValueError
+        if advisory_discovery_task is not None:
+            from yes_man_policy_discovery import PolicyDiscoverySession
+            from yes_man_policy_planner import dispatch_next_stage
+            session=PolicyDiscoverySession(context,discovery_metadata,limit=5,max_requests=3,selected_policy=policy)
+            discovery_plan=dispatch_next_stage(state,{'request_id':snapshot['request_id'],
+                'stage_id':plan['stage_id'],'decision':'need_tools'})
+            discovered=session.discover(advisory_discovery_task,discovery_metadata,state=state)
+            context.raise_if_cancelled()
+            if discovered.get('status')!='success': raise ValueError
+            # Keep only advisory identity metadata in stage history. Do not
+            # store a dispatch-ready handoff or pass schema/configuration data
+            # to reasoning. Zero MCP budget independently forbids execution.
+            state.complete_stage(discovery_plan['stage_id'],{'tool_mapping':deepcopy(discovered['tool_mapping']),
+                'execution_authorized':False,'advisory_only':True})
+            plan=continuation.reserve({'request_id':snapshot['request_id'],
+                'stage_id':discovery_plan['stage_id'],'decision':'need_reasoning'})
+            result=continuation.invoke(plan['stage_id'],history)
+            context.raise_if_cancelled()
+            if result.get('status')!='success': raise ValueError
         if result['role']=='reasoning':
             # Fixed APPLICATION transition: never inspect model text for routing.
             plan=continuation.reserve({'request_id':snapshot['request_id'],
