@@ -26,10 +26,16 @@ claim.
 
 ## Required interfaces before connecting execution
 
-1. A trusted argument/schema validator receiving the exact immutable proposed
-   argument snapshot and selected trusted schema. Invalid schemas and unsupported
-   schema features must reject explicitly. JSON serialization is insufficient.
-   Validation must not resolve remote references through network requests.
+1. Implemented for Policy preparation by
+   `yes_man_policy_mcp_schema.validate_policy_mcp_arguments()`: validates the
+   unchanged argument snapshot against the exact claimed definition. It supports
+   a strict bounded subset (types, object properties/required/additionalProperties,
+   array items/uniqueness, enum/const, composition, sizes and numeric bounds).
+   Unknown keywords and unsupported features reject, including `$ref`, `$schema`,
+   regex patterns, formats, tuple items and multipleOf. It performs no remote
+   reference resolution, default insertion, coercion or argument repair.
+   A claimed reservation stays consumed if validation fails. Validation does
+   not authorize dispatch or satisfy Always Ask. Standard validation is unchanged.
 2. A trusted optional pre-dispatch guard in the existing authorized dispatcher,
    after approval and initialization and before `tools/call`. It must reject a
    cancelled request, changed discovery metadata, revoked selection, stale
@@ -45,9 +51,9 @@ claim.
    evidence. Its internal `attempted` flag is set before dispatcher validation
    and therefore is not proof that `tools/call` was sent.
 
-Adding all three contracts requires changes to shared authorization/dispatch
-interfaces and a schema-validation foundation. They cannot be supplied by a
-wrapper around the existing preparation result. No permissive validator,
+The remaining two contracts require changes to shared authorization/dispatch
+interfaces. They cannot be supplied by a wrapper around the existing
+preparation result. No permissive validator,
 alternate authorization path or inferred execution success is installed.
 
 Future outcome handling must keep denied, definitely failed before execution,

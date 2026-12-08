@@ -1,9 +1,9 @@
 """Fail-closed preparation only: Policy MCP execution is NOT connected.
 
-The current MCP authorization layer validates JSON compatibility, not arbitrary
-MCP JSON Schema constraints. No schema-complete argument validator is available
-at this boundary. Calling the execution coordinator without that check would
-bypass this increment's required safeguard, so this module never dispatches.
+Policy preparation validates a strict, bounded JSON Schema subset and rejects
+all unsupported schema features. This never grants authorization. Required
+pre-dispatch continuity and outcome-certainty interfaces are still missing,
+so this module never dispatches.
 See docs/yes-man-policy-mcp-dispatch-readiness.md for the inspected interface
 gaps. Generic coordinator errors cannot establish whether tools/call was sent.
 """
@@ -15,6 +15,7 @@ from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_state import PolicyRequestState
 from yes_man_policy_discovery import PolicyDiscoverySession
 from yes_man_mcp_authorization import _arguments_snapshot
+from yes_man_policy_mcp_schema import validate_policy_mcp_arguments
 
 
 def policy_mcp_dispatch_readiness():
@@ -25,7 +26,6 @@ def policy_mcp_dispatch_readiness():
     bypass the existing permission/approval coordinator.
     """
     return {'dispatch_enabled':False,'blockers':[
-        'trusted_schema_argument_validation_missing',
         'request_bound_pre_dispatch_guard_missing',
         'execution_certainty_outcome_missing']}
 
@@ -40,9 +40,10 @@ class PolicyMcpExecutionPreparation:
     failure. No budgets are refunded and no work is automatically retried.
 
     Returns {status: 'prepared', execution_authorized: False,
-    schema_validated: False, arguments, definition, tool_mapping, request_id,
-    stage_id}. This is NOT dispatch-ready: full trusted-schema validation and
-    existing approval coordinator integration remain mandatory. No approval
+    schema_validated: True, arguments, definition, tool_mapping, request_id,
+    stage_id}. The exact claimed definition is validated; unsupported schemas
+    reject rather than bypass checks. This is NOT dispatch-ready: the guarded
+    existing approval coordinator integration remains mandatory. No approval
     prompt, tool/model request, subprocess or network operation is performed.
 
     snapshot() returns fixed structured summaries only, without arguments,
@@ -68,11 +69,15 @@ class PolicyMcpExecutionPreparation:
                 proposed=json.loads(_arguments_snapshot(arguments))
                 claim=self._session._claim_execution_preparation(self._state,deepcopy(handoff),
                                                                  canonical_name,current_discovery_metadata)
+                definition=claim['definition']
+                if definition['function']['name']!=canonical_name: raise ValueError
+                proposed=validate_policy_mcp_arguments(proposed,definition['function']['parameters'])
                 context.raise_if_cancelled()
                 self._outcomes.append({'status':'prepared','execution_attempted':False,
-                                       'blocker':'schema_validation_and_authorization_dispatch_not_integrated'})
+                                       'schema_validated':True,
+                                       'blocker':'guarded_authorization_dispatch_not_integrated'})
                 return dict(claim,status='prepared',execution_authorized=False,
-                            schema_validated=False,arguments=proposed)
+                            schema_validated=True,arguments=proposed)
             except RequestCancelled:
                 self._outcomes.append({'status':'cancelled','execution_attempted':False})
                 raise
