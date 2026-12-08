@@ -71,7 +71,7 @@ class PolicyModelContinuation:
     invoke(stage_id, conversation) calls only an already-reserved model stage on
     a worker, once. Reasoning stores a completed factual-answer record. Personality
     requires that immediately preceding record and receives no original task;
-    it may copy the record and choose only a fixed non-factual introduction.
+    it receives only the answer text under a Policy-only personality prompt.
     It advertises no tools and rejects returned tool calls. General paraphrases
     are unsupported; exact record consistency is not a semantic-verification claim.
     A Personality invocation/response-validation failure uses the preceding
@@ -162,10 +162,10 @@ class PolicyModelContinuation:
                     source['id'],factual['evidence'])
                 if factual!=expected: raise ValueError
                 # Original history/task is deliberately absent from this request.
-                request=personality_request(factual)
             self._state.claim_model_stage(stage_id,expected_snapshot=snapshot)
             claimed=True
             try:
+                if stage['role']=='personality': request=personality_request(factual)
                 result=_invoke_policy_model(self._policy,stage['role'],request,context)
                 context.raise_if_cancelled()
                 if result.get('status')!='success' or result.get('tool_calls'): raise ValueError
@@ -174,7 +174,7 @@ class PolicyModelContinuation:
                     output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}
                 else:
                     output={'text':checked_personality_output(result['text'],factual),
-                            'factual_answer':deepcopy(factual),'protected_consistency':'exact_record',
+                            'factual_answer':deepcopy(factual),'protected_consistency':'verbatim_answer_with_safe_opening',
                             'semantic_equivalence_verified':False,'personality_status':'completed',
                             'presentation':'checked_personality'}
             except RequestCancelled:
