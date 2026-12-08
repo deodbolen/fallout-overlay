@@ -1209,7 +1209,7 @@ def chat(nav):
     activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
     if policy_chat:
-        normal_status='Policy read-only: greetings or supplied-text summarize/rewrite/translate. No tools. Esc: Back'
+        normal_status='Policy read-only: conversation and general knowledge. No live tools or external actions. Esc: Back'
     status=normal_status
     selected_tool=None; tool_label=None; tool_focus=False
     previous_mouse=None

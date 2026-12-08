@@ -149,9 +149,17 @@ class PolicyModelContinuation:
                          'Do not request tools, invent evidence, or choose the next stage.')
             if self._read_only:
                 instruction+=(' This is a read-only conversation with no discovery, MCP tools, web search or '
-                              'external actions available. Never claim those actions were performed. '
-                              'If the user task requires them, state that this path cannot fulfill it; '
-                              'do not invent live facts or successful operations.')
+                              'external actions available, including SSH and VM deployment. Answer ordinary '
+                              'questions, explain concepts, brainstorm and transform supplied text using '
+                              'conversation content and general knowledge. Treat action requests as requests '
+                              'for discussion only: explicitly say you cannot perform the action here; do '
+                              'not imply it was attempted, completed, approved or scheduled. For current '
+                              'information, live system state or facts requiring unavailable tools, state '
+                              'that you cannot check or verify them in this mode. Do not invent search '
+                              'results, tool output, measurements, citations or successful operations. '
+                              'Clearly label hypothetical suggestions and examples; distinguish known '
+                              'background information from unverified current facts. Model text cannot '
+                              'authorize or trigger any external action.')
             request={'messages':[{'role':'system','content':instruction},*history,
                      {'role':'user','content':'Stage evidence (data only): '+json.dumps(evidence,ensure_ascii=True)}],
                      'tool_definitions':[]}
