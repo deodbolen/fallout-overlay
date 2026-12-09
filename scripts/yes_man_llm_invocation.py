@@ -29,7 +29,10 @@ def invoke_role_model(resolved_connection, request, context=None):
     Tools are advertised data only; this function never dispatches them.
 
     Return {status: 'success', text: str, tool_calls: list, message: dict} or
-    {status: 'error', text: '', tool_calls: [], error: fixed sanitized string}.
+    {status: 'error', text: '', tool_calls: [], error: fixed sanitized string,
+    reason: fixed application category}. Absent/null tool_calls normalize to
+    zero calls, matching the existing response recognizer; prose is never parsed
+    into tool calls. Explicit malformed call structures remain errors.
     message retains normalized protocol metadata needed for later continuation.
     RequestCancelled propagates before/after I/O, including after a failed I/O.
     No configs, credentials, raw exceptions or request bodies enter errors.
@@ -43,6 +46,7 @@ def invoke_role_model(resolved_connection, request, context=None):
     if not isinstance(request_context,RequestContext):
         return {'status':'error','text':'','tool_calls':[],
                 'error':'Invalid model invocation cancellation context.'}
+    reason='invalid_model_request'
     try:
         request_context.raise_if_cancelled()
         if type(resolved_connection) is not dict or type(resolved_connection.get('connection')) is not dict:
@@ -75,21 +79,30 @@ def invoke_role_model(resolved_connection, request, context=None):
         config=yes_man._connection_settings(deepcopy(resolved_connection['connection']))
         if config['protocol']=='Ollama' and config['api_protocol']=='responses': raise ValueError
         request_context.raise_if_cancelled()
+        reason='model_request_failed'
         response=yes_man._completion(config,messages,tool_definitions=definitions)
         request_context.raise_if_cancelled()
+        reason='invalid_model_response'
         message=_json_snapshot(response)
         if type(message) is not dict: raise ValueError
         text=message.get('content')
-        calls=message.get('tool_calls',[])
         if text is not None and type(text) is not str: raise ValueError
+        calls=message.get('tool_calls')
+        if calls is None: calls=[]
+        reason='malformed_tool_call_envelope'
         if type(calls) is not list: raise ValueError
         for call in calls:
-            if type(call) is not dict or type(call.get('function')) is not dict: raise ValueError
-            if type(call['function'].get('name')) is not str: raise ValueError
+            if (type(call) is not dict or call.get('type','function')!='function' or
+                    type(call.get('function')) is not dict): raise ValueError
+            function=call['function']
+            if type(function.get('name')) is not str or not function['name'].strip(): raise ValueError
+            if type(function.get('arguments')) not in (str,dict): raise ValueError
+            if 'id' in call and (type(call['id']) is not str or not call['id'].strip()): raise ValueError
         return {'status':'success','text':text or '', 'tool_calls':deepcopy(calls),'message':message}
     except RequestCancelled:
         raise
     except Exception:
         request_context.raise_if_cancelled()
         return {'status':'error','text':'','tool_calls':[],
+                'reason':reason,
                 'error':'Role model request failed or timed out. No retry was attempted.'}

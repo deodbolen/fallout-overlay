@@ -145,10 +145,30 @@ class PolicyMcpExecutionPreparation:
             mark('tool_proposal','proposal_model_request_failed')
             result=_invoke_policy_model(self._session._policy,'tool_execution',request,context)
             context.raise_if_cancelled()
-            if result.get('status')!='success': raise ValueError
-            mark('tool_proposal','proposal_call_count_or_model_response_rejected')
-            if len(result.get('tool_calls',[]))!=1: raise ValueError
-            mark('tool_proposal','proposal_identity_or_json_arguments_rejected')
+            if result.get('status')!='success':
+                if result.get('reason')=='malformed_tool_call_envelope':
+                    mark('tool_proposal','proposal_malformed_tool_call_envelope')
+                elif result.get('reason')=='invalid_model_response':
+                    mark('tool_proposal','proposal_invalid_model_response')
+                raise ValueError
+            proposed_calls=result.get('tool_calls')
+            if type(proposed_calls) is not list:
+                mark('tool_proposal','proposal_malformed_tool_call_envelope'); raise ValueError
+            if not proposed_calls:
+                mark('tool_proposal','proposal_zero_tool_calls'); raise ValueError
+            if len(proposed_calls)>1:
+                mark('tool_proposal','proposal_multiple_tool_calls'); raise ValueError
+            mark('tool_proposal','proposal_malformed_tool_call_envelope')
+            message=result.get('message')
+            if type(message) is not dict or message.get('tool_calls')!=proposed_calls: raise ValueError
+            single=proposed_calls[0]
+            if (type(single) is not dict or single.get('type','function')!='function' or
+                    type(single.get('function')) is not dict): raise ValueError
+            name=single['function'].get('name')
+            if type(name) is not str or not name.strip() or 'arguments' not in single['function']: raise ValueError
+            if name not in selection['tool_mapping']:
+                mark('tool_proposal','proposal_unadvertised_function'); raise ValueError
+            mark('tool_proposal','proposal_single_call_identity_or_arguments_rejected')
             calls=identify_mcp_tool_calls(result['message'],selection['tool_mapping'])
             if len(calls)!=1: raise ValueError
             call=calls[0]; canonical=call['model_tool_name']
