@@ -84,18 +84,18 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         if target not in registry['tool_mapping']: raise ValueError
         policy={key:deepcopy(selected_policy[key]) for key in
                 ('policy_id','policy_revision','selection_revision','revision')}
-        mark('initial_reasoning','reasoning_or_policy_rejected')
+        mark('stage_handoff','initial_operation_state_rejected')
         state=PolicyRequestState(policy['policy_id'],context,model_requests=6,discovery_requests=1,
                                  mcp_calls=1,execution_target=target)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True)
         initial=state.snapshot()
-        plan=continuation.reserve({'request_id':initial['request_id'],'stage_id':None,'decision':'reason'})
-        answer=continuation.invoke(plan['stage_id'],messages)
-        if answer.get('status')!='success': raise ValueError
+        # The explicit application intent already fixes the sole operation.
+        # No pre-execution factual answer is needed or fabricated. Reserve the
+        # actual discovery stage through the guarded planner before model I/O.
+        discovery_stage=dispatch_next_stage(state,{'request_id':initial['request_id'],
+            'stage_id':None,'decision':'explicit_operation'})
         mark('tool_discovery','discovery_or_policy_rejected')
         session=PolicyDiscoverySession(context,discovery_metadata,limit=5,max_requests=1,selected_policy=policy)
-        discovery_stage=dispatch_next_stage(state,{'request_id':initial['request_id'],
-            'stage_id':plan['stage_id'],'decision':'need_tools'})
         discovered=session.discover('Select the exact canonical tool '+target+' for this requested operation: '+
                                      expected['task'],discovery_metadata,state=state)
         context.raise_if_cancelled()
@@ -138,7 +138,9 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         state.complete_stage(execution_stage,{'mcp_outcomes':[safe]})
         plan=continuation.reserve({'request_id':initial['request_id'],'stage_id':execution_stage,'decision':'need_reasoning'})
         answer=continuation.invoke(plan['stage_id'],messages)
-        if answer.get('status')!='success': raise ValueError
+        if answer.get('status')!='success':
+            mark('answer_continuation',answer['reason'])
+            raise ValueError
         plan=continuation.reserve({'request_id':initial['request_id'],'stage_id':plan['stage_id'],'decision':'answer'})
         answer=continuation.invoke(plan['stage_id'],messages)
         context.raise_if_cancelled()

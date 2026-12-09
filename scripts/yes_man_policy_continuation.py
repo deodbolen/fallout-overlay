@@ -140,6 +140,7 @@ class PolicyModelContinuation:
         context=self._context
         context.raise_if_cancelled()
         claimed=False
+        failure_reason='local_stage_validation_failed'
         try:
             if threading.current_thread() is threading.main_thread(): raise ValueError
             snapshot=self._state.snapshot()
@@ -231,9 +232,37 @@ class PolicyModelContinuation:
             claimed=True
             try:
                 if stage['role']=='personality': request=personality_request(factual)
+                failure_reason='model_request_failed'
                 result=_invoke_policy_model(self._policy,stage['role'],request,context)
                 context.raise_if_cancelled()
-                if result.get('status')!='success' or result.get('tool_calls'): raise ValueError
+                failure_reason='malformed_model_response'
+                if type(result) is not dict: raise ValueError
+                if result.get('status')!='success':
+                    # Only fixed application categories cross this boundary;
+                    # never surface provider prose, raw exceptions or bodies.
+                    category=result.get('reason')
+                    if category in ('model_request_failed','invalid_model_request',
+                            'invalid_model_response','malformed_native_tool_call_envelope',
+                            'gateway_or_provider_request_rejected','provider_authentication_rejected',
+                            'provider_response_incomplete','provider_response_error'):
+                        failure_reason=category
+                    else: failure_reason='model_or_policy_request_failed'
+                    raise ValueError
+                if result.get('tool_calls'): raise ValueError
+                message=result.get('message',{})
+                if type(message) is not dict: raise ValueError
+                refused=bool(message.get('refusal'))
+                native_output=message.get('_responses_output',[])
+                if type(native_output) is not list: raise ValueError
+                for item in native_output:
+                    if type(item) is not dict: raise ValueError
+                    blocks=item.get('content',[])
+                    if type(blocks) is not list: raise ValueError
+                    if any(type(block) is not dict for block in blocks): raise ValueError
+                    refused=refused or any(block.get('type')=='refusal' for block in blocks)
+                if refused:
+                    failure_reason='provider_explicit_refusal'
+                    raise ValueError
                 if stage['role']=='personality':
                     message=result.get('message',{})
                     if type(message) is not dict or message.get('refusal'): raise ValueError
@@ -263,6 +292,7 @@ class PolicyModelContinuation:
                         'semantic_equivalence_verified':False,'personality_status':'failed',
                         'presentation':'original_factual_answer'}
             context.raise_if_cancelled()
+            failure_reason='local_stage_validation_failed'
             self._state.complete_stage(stage_id,output)
             if stage['role']=='personality':
                 dispatch_next_stage(self._state,{'request_id':snapshot['request_id'],
@@ -278,4 +308,5 @@ class PolicyModelContinuation:
             if claimed:
                 try: self._state.fail_stage(stage_id)
                 except ValueError: pass
-            return {'status':'error','error':'Policy continuation is invalid, unavailable, or failed. No retry was attempted.'}
+            return {'status':'error','reason':failure_reason,
+                    'error':'Policy continuation is invalid, unavailable, or failed. No retry was attempted.'}

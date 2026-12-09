@@ -8,7 +8,7 @@ def plan_next_stage(snapshot, outcome):
     outcome is {request_id, stage_id, decision, mcp_calls?}. stage_id is None
     initially, otherwise the latest completed stage token. Decisions are trusted
     application facts, NEVER raw model routing suggestions or output fields:
-    initial simple_chat/reason; reasoning answer/need_tools/need_reasoning;
+    initial simple_chat/reason/explicit_operation; reasoning answer/need_tools/need_reasoning;
     discovery tools_selected/propose_tool/no_tools/need_reasoning; execution
     answer/need_reasoning/need_tools; personality final.
 
@@ -17,6 +17,9 @@ def plan_next_stage(snapshot, outcome):
     Future handoff code must validate actual calls and enforce authorization.
     propose_tool reserves only a Tool Execution model request, with zero MCP
     capacity; it cannot authorize or reserve an actual tool operation.
+    Initial explicit_operation is application-owned and requires the state's
+    exact single-operation target and one remaining MCP call. It starts real
+    discovery without manufacturing a completed reasoning stage or evidence.
 
     Returns {status: ready, stage, role, costs} or {status: completed}.
     Invalid/stale/terminal outcomes and exhausted budgets raise fixed ValueError.
@@ -35,7 +38,16 @@ def plan_next_stage(snapshot, outcome):
         decision=outcome['decision']
         if type(decision) is not str: raise ValueError
         previous=last['role'] if last else None
-        transitions={None:{'simple_chat':'personality','reason':'reasoning'},
+        if decision=='explicit_operation':
+            from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
+            import re
+            target=snapshot.get('execution_target')
+            if (last is not None or type(target) is not str or
+                    re.fullmatch(MCP_TOOL_ALIAS_PATTERN,target) is None or
+                    type(snapshot['remaining']['mcp_calls']) is not int or
+                    snapshot['remaining']['mcp_calls']!=1): raise ValueError
+        transitions={None:{'simple_chat':'personality','reason':'reasoning',
+                           'explicit_operation':'tool_discovery'},
                      'reasoning':{'answer':'personality','need_tools':'tool_discovery','need_reasoning':'reasoning'},
                      'tool_discovery':{'tools_selected':'tool_execution','propose_tool':'tool_execution',
                                        'no_tools':'personality','need_reasoning':'reasoning'},

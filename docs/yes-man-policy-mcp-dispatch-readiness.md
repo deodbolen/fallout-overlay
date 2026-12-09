@@ -236,3 +236,31 @@ failure or uncertainty; no automatic retry or replay is permitted.
 It neither probes servers nor enables dispatch. Live Policy routing remains
 unavailable. No tests, syntax checks or application runs were performed for this
 implementation-only increment.
+
+### Explicit operation starts with discovery
+
+The explicit single-operation workflow no longer invokes initial Reasoning.
+That invocation required a completed factual-answer record before any execution
+evidence existed, but neither discovery nor its receipt-backed handoff consumed
+that record. The old `reasoning_or_policy_rejected` diagnostic collapsed local
+validation, model errors and provider rejection; it cannot establish which
+caused the historical Debian failure without further provider evidence.
+
+The application-owned `explicit_operation` planner decision is valid only at
+the initial stage with a canonical execution target and exactly one remaining
+MCP call. It reserves a real Tool Discovery model/discovery stage through the
+same atomic state snapshot guard. No synthetic Reasoning stage, factual answer,
+approval or execution evidence is created. Discovery, target selection,
+schema validation, authorization and single-use dispatch remain required.
+Post-execution Reasoning and final Personality remain in place; read-only chat
+continues using its existing start decisions. Hard budgets are unchanged; the
+removed model request is not charged as though it happened.
+
+Continuation failures now retain fixed application categories for local stage
+validation, malformed responses, adapter-classified model request errors and
+explicit native refusal evidence. Unclassified controller/provider failures
+remain `model_or_policy_request_failed`; this is not proof of a gateway block.
+Post-execution diagnostics carry these categories while preserving actual MCP
+execution certainty. No raw response or exception text is exposed. Provider
+policy blocks are neither retried nor bypassed. No implementation validation
+commands or live requests were run for this increment.
