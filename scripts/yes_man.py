@@ -848,6 +848,8 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     headers={'Content-Type':'application/json','Accept':'application/json'}
     if config['api_key']: headers['Authorization']='Bearer '+config['api_key']
     request=Request(target,data=json.dumps(payload).encode(),headers=headers,method='POST')
+    from yes_man_policy_diagnostics import trace_provider_request
+    trace_provider_request(request.data)
     try:
         handlers=[NoRedirect()]
         if not config['verify_tls']: handlers.append(HTTPSHandler(context=ssl._create_unverified_context()))

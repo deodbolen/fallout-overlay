@@ -8,6 +8,7 @@ from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_state import PolicyRequestState
 from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_llm_policy_resolver import resolve_selected_roles
+from yes_man_policy_diagnostics import trace_conversation
 
 
 _CONTINUATION_REASONS=frozenset({
@@ -66,6 +67,7 @@ def policy_discovery_task(conversation):
     return None
 
 
+@trace_conversation
 def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools,
                                   advisory_discovery_task=None, discovery_metadata=None, approval_handler=None):
     """Run a trusted simple_chat or reasoning path in the caller's worker.

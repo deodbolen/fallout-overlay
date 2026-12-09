@@ -8,6 +8,7 @@ from yes_man_policy_state import PolicyRequestState
 from yes_man_policy_planner import plan_next_stage, dispatch_next_stage
 from yes_man_policy_invocation import _invoke_policy_model
 from yes_man_policy_personality import factual_answer_record, personality_request, checked_personality_output
+from yes_man_policy_diagnostics import trace_messages, model_role, trace_personality
 
 
 def _text(value, limit):
@@ -230,11 +231,18 @@ class PolicyModelContinuation:
                 # Original history/task is deliberately absent from this request.
             self._state.claim_model_stage(stage_id,expected_snapshot=snapshot)
             claimed=True
+            personality_request_succeeded=False
+            personality_validation_accepted=False
+            presentation_category='model_request_failed'
             try:
                 if stage['role']=='personality': request=personality_request(factual)
+                if stage['role']=='reasoning': trace_messages('reasoning_request_constructed',request['messages'])
                 failure_reason='model_request_failed'
-                result=_invoke_policy_model(self._policy,stage['role'],request,context)
+                with model_role(stage['role']):
+                    result=_invoke_policy_model(self._policy,stage['role'],request,context)
                 context.raise_if_cancelled()
+                personality_request_succeeded=type(result) is dict and result.get('status')=='success'
+                if personality_request_succeeded: presentation_category='provider_response_rejected'
                 failure_reason='malformed_model_response'
                 if type(result) is not dict: raise ValueError
                 if result.get('status')!='success':
@@ -268,11 +276,14 @@ class PolicyModelContinuation:
                     text=_text(result['text'],16384)
                     output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}
                 else:
+                    presentation_category='presentation_validation_rejected'
                     output={'text':checked_personality_output(result['text'],factual,
                                 low_risk=self._low_risk_personality,read_only_conversation=self._read_only),
                             'factual_answer':deepcopy(factual),'protected_consistency':'bounded_presentation_check',
                             'semantic_equivalence_verified':False,'personality_status':'completed',
                             'presentation':'checked_personality'}
+                    personality_validation_accepted=True
+                    presentation_category='accepted'
             except RequestCancelled:
                 raise
             except Exception:
@@ -292,6 +303,10 @@ class PolicyModelContinuation:
                 dispatch_next_stage(self._state,{'request_id':snapshot['request_id'],
                                                 'stage_id':stage_id,'decision':'final'})
             context.raise_if_cancelled()
+            if stage['role']=='personality':
+                trace_personality(request_succeeded=personality_request_succeeded,
+                    validation_accepted=personality_validation_accepted,presentation=output['presentation'],
+                    category=presentation_category,text=output['text'])
             return {'status':'success','role':stage['role'],'text':output['text'],'stage_id':stage_id,
                     'request_id':snapshot['request_id'],'factual_answer':deepcopy(output['factual_answer'])}
         except RequestCancelled:
