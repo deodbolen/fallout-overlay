@@ -10,6 +10,14 @@ from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_llm_policy_resolver import resolve_selected_roles
 
 
+_CONTINUATION_REASONS=frozenset({
+    'local_stage_validation_failed','malformed_model_response','model_request_failed',
+    'invalid_model_request','invalid_model_response','malformed_native_tool_call_envelope',
+    'gateway_or_provider_request_rejected','provider_authentication_rejected',
+    'provider_response_incomplete','provider_response_error','model_or_policy_request_failed',
+    'provider_explicit_refusal'})
+
+
 def classify_read_only_policy(conversation, *, manual_tool_selected=False):
     """Classify bounded text for conversation, never execution authorization.
 
@@ -88,6 +96,13 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
     The existing Policy reply route uses this read-only helper; Standard does not.
     """
     state=None
+    phase='request_validation'
+    reason='local_stage_validation_failed'
+    def continuation_failed(result):
+        nonlocal reason
+        category=result.get('reason')
+        reason=category if type(category) is str and category in _CONTINUATION_REASONS else 'model_or_policy_request_failed'
+        raise ValueError
     def outcome(status, **fields):
         if state is not None: fields['request_id']=state.snapshot()['request_id']
         return dict(fields,status=status)
@@ -140,10 +155,13 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         classified={'request_id':snapshot['request_id'],'stage_id':None,
                     'decision':'reason'}
         plan=continuation.reserve(classified)
+        phase='initial_reasoning'
         result=continuation.invoke(plan['stage_id'],history)
         context.raise_if_cancelled()
-        if result.get('status')!='success': raise ValueError
+        if result.get('status')!='success': continuation_failed(result)
+        phase='stage_transition'
         if advisory_discovery_task is not None:
+            phase='advisory_discovery'
             from yes_man_policy_discovery import PolicyDiscoverySession
             from yes_man_policy_planner import dispatch_next_stage
             session=PolicyDiscoverySession(context,discovery_metadata,limit=5,max_requests=3,selected_policy=policy)
@@ -182,16 +200,20 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
                     'approval_status':decision['status'],'execution_certainty':'definitely_not_sent'})
             plan=continuation.reserve({'request_id':snapshot['request_id'],
                 'stage_id':preceding_stage,'decision':'need_reasoning'})
+            phase='answer_reasoning'
             result=continuation.invoke(plan['stage_id'],history)
             context.raise_if_cancelled()
-            if result.get('status')!='success': raise ValueError
+            if result.get('status')!='success': continuation_failed(result)
         if result['role']=='reasoning':
+            phase='stage_transition'
             # Fixed APPLICATION transition: never inspect model text for routing.
             plan=continuation.reserve({'request_id':snapshot['request_id'],
                                        'stage_id':plan['stage_id'],'decision':'answer'})
+            phase='personality'
             result=continuation.invoke(plan['stage_id'],history)
             context.raise_if_cancelled()
-            if result.get('status')!='success': raise ValueError
+            if result.get('status')!='success': continuation_failed(result)
+        phase='final_completion'
         final=state.snapshot()
         if final['status']!='completed' or result.get('role')!='personality': raise ValueError
         context.raise_if_cancelled()
@@ -208,4 +230,5 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             if snapshot['status']=='pending' and snapshot['current_stage'] is not None:
                 try: state.fail_stage(snapshot['current_stage'])
                 except (ValueError,RequestCancelled): pass
-        return outcome('error',error='Read-only Policy conversation is invalid, unavailable, or failed. No retry was attempted.')
+        return outcome('error',code='read_only_stage_failed',diagnostic={'phase':phase,'reason':reason},
+                       error='Read-only Policy conversation is invalid, unavailable, or failed. No retry was attempted.')

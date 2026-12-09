@@ -253,23 +253,17 @@ class PolicyModelContinuation:
                 if type(message) is not dict: raise ValueError
                 refused=bool(message.get('refusal'))
                 native_output=message.get('_responses_output',[])
-                if type(native_output) is not list: raise ValueError
+                # Native reasoning items have summary/encrypted_content, not
+                # message content blocks. Use the adapter's type-aware contract
+                # rather than imposing the message shape on every output item.
+                from yes_man_responses import validate_history_output
+                validate_history_output(native_output,[])
                 for item in native_output:
-                    if type(item) is not dict: raise ValueError
-                    blocks=item.get('content',[])
-                    if type(blocks) is not list: raise ValueError
-                    if any(type(block) is not dict for block in blocks): raise ValueError
-                    refused=refused or any(block.get('type')=='refusal' for block in blocks)
+                    if item.get('type')=='message':
+                        refused=refused or any(block.get('type')=='refusal' for block in item['content'])
                 if refused:
                     failure_reason='provider_explicit_refusal'
                     raise ValueError
-                if stage['role']=='personality':
-                    message=result.get('message',{})
-                    if type(message) is not dict or message.get('refusal'): raise ValueError
-                    for item in message.get('_responses_output',[]):
-                        if type(item) is not dict: raise ValueError
-                        if any(type(block) is not dict or block.get('type')=='refusal'
-                               for block in item.get('content',[])): raise ValueError
                 if stage['role']=='reasoning':
                     text=_text(result['text'],16384)
                     output={'text':text,'factual_answer':factual_answer_record(text,snapshot['request_id'],stage_id,evidence)}

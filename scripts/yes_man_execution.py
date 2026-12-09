@@ -59,6 +59,16 @@ def policy_reply(config, messages, *, context, **capabilities):
             raise ValueError('Advisory MCP discovery needs cached metadata. Discover tools in Settings first. No tool was executed.')
         if outcome.get('code')=='no_eligible_tools':
             raise ValueError('No currently eligible MCP tools are available in the trusted cache. Disabled, unpermitted or stale entries cannot be advertised. No tool was executed.')
+        if outcome.get('code')=='read_only_stage_failed':
+            from yes_man_policy_conversation import _CONTINUATION_REASONS
+            diagnostic=outcome.get('diagnostic',{})
+            phase=diagnostic.get('phase')
+            reason=diagnostic.get('reason')
+            if (phase in ('request_validation','initial_reasoning','stage_transition','advisory_discovery',
+                          'answer_reasoning','personality','final_completion') and
+                    type(reason) is str and reason in _CONTINUATION_REASONS):
+                raise ValueError('Read-only Policy conversation failed [phase='+phase+'; reason='+reason+
+                                 ']. No retry was attempted.')
         raise ValueError('Read-only Policy conversation could not be completed. No fallback or retry was attempted.')
     return outcome['text']
 
