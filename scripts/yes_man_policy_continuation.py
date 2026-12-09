@@ -88,9 +88,9 @@ class PolicyModelContinuation:
     a worker, once. Reasoning stores a completed factual-answer record. Personality
     requires that immediately preceding record and receives no original task;
     it receives only the answer text under a Policy-only personality prompt.
-    It advertises no tools and rejects returned tool calls. Read-only conversation
-    accepts bounded natural-language presentation; protected operational/source
-    facts retain strict fallback. Neither check establishes semantic equivalence.
+    It advertises no tools and rejects returned tool calls. All completed answers
+    accept bounded natural-language presentation independently of the original
+    authoritative record. This check does not establish semantic equivalence.
     A Personality invocation/response-validation failure uses the preceding
     valid factual answer unchanged. It does not retry or revive a failed stage;
     the final presentation stage completes with explicit fallback metadata.
@@ -279,7 +279,7 @@ class PolicyModelContinuation:
                     presentation_category='presentation_validation_rejected'
                     output={'text':checked_personality_output(result['text'],factual,
                                 low_risk=self._low_risk_personality,read_only_conversation=self._read_only),
-                            'factual_answer':deepcopy(factual),'protected_consistency':'bounded_presentation_check',
+                            'factual_answer':deepcopy(factual),'protected_consistency':'presentation_only',
                             'semantic_equivalence_verified':False,'personality_status':'completed',
                             'presentation':'checked_personality'}
                     personality_validation_accepted=True

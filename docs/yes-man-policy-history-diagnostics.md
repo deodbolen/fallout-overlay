@@ -48,13 +48,13 @@ that displays only system/evidence messages does not establish local omission.
 Investigate gateway log presentation or downstream request handling. If it
 becomes false locally, the first differing event identifies the boundary.
 
-Personality is expected to make a separate model request. Its output can still
-be rejected by the existing conservative factual-integrity validator. Source
-answers containing `not`, `don't`, denial/uncertainty markers, structured
-evidence or identifiers use the protected fallback path. Thus an answer such
-as “I don't have feelings” can cause a natural rewrite to fall back unchanged.
-A successful adapter request alone does not prove validation accepted a rewrite.
-No validator, prompt, role routing or fallback policy is changed by this task.
+Personality is expected to make a separate model request. Historically, source
+answers containing `not`, `don't`, denial/uncertainty markers or tool evidence
+could force a near-verbatim fallback. That lexical protection has now been
+removed by the unrestricted presentation change. Bounded nonempty prose is
+accepted independently of wording, while failed, refused or malformed rewrites
+still fall back. A successful adapter request alone does not prove presentation
+validation accepted its output. The original Reasoning record remains separate.
 
 These are source-supported possibilities, not a proven diagnosis of the live
 gateway observation. No tests, checks, application launches or live requests

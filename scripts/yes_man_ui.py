@@ -1195,6 +1195,41 @@ def _refresh_mcp_response_visibility(transcript):
             if message['content']!=content: message['content']=content
 
 
+def _inspect_policy_original(nav,transcript):
+    """Reuse navigator selection/scroll widgets; inspect retained source only."""
+    responses=[message for message in transcript if message.get('role')=='assistant' and
+               type(message.get('_policy_result')) is dict]
+    if not responses:
+        nav.menu('YES MAN // ORIGINAL ANSWER',['Back'],detail='No retained Policy original is available for these responses.')
+        return
+    labels=[str(index+1)+'. '+safe_text(message['content']).replace('\n',' ')[:100]
+            for index,message in enumerate(responses)]
+    selected=nav.menu('YES MAN // SELECT RESPONSE',labels+['Back'],
+                      detail='Select a response, then press O to inspect its original Reasoning answer.')
+    if selected is None or selected==len(responses): return
+    record=responses[selected]['_policy_result'].get('factual_answer')
+    if type(record) is not dict or type(record.get('text')) is not str: return
+    show_original=False; offset=0; width=None; lines=[]
+    while True:
+        height,current_width=nav.screen.getmaxyx()
+        if current_width!=width:
+            width=current_width
+            text=record['text'] if show_original else responses[selected]['content']
+            lines=[part for line in safe_text(text).split('\n') for part in wrap_chat_line(line,max(1,width-2))]
+        visible=max(1,height-7)
+        offset=max(0,min(offset,max(0,len(lines)-visible)))
+        nav.draw('YES MAN // '+('ORIGINAL REASONING ANSWER' if show_original else 'SELECTED RESPONSE'),
+                 lines,offset,highlight=False,detail='Presentation is not execution evidence.',
+                 footer='O: Original   Up/Down: Scroll   Enter / Esc: Back')
+        key=nav.menu_key()
+        if key in ('o','O'): show_original=True; width=None; offset=0
+        elif key in ('\x1b','\x1d','\n','\r',curses.KEY_ENTER): return
+        elif key in (curses.KEY_UP,'k'): offset-=1
+        elif key in (curses.KEY_DOWN,'j'): offset+=1
+        elif key==curses.KEY_PPAGE: offset-=visible
+        elif key==curses.KEY_NPAGE: offset+=visible
+
+
 def chat(nav):
     try: policy_chat=execution_mode.resolve_mode(execution_mode_store.load())==execution_mode.POLICY
     except (OSError,ValueError): nav.message=MODE_CONFIGURATION_ERROR; return
@@ -1219,14 +1254,14 @@ def chat(nav):
     activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
     if policy_chat:
-        normal_status='Policy: chat or Execute MCP tool <exact canonical name>: <single task>. Esc: Back'
+        normal_status='Policy: chat or one MCP operation. O (empty input): Select response / original. Esc: Back'
     status=normal_status
     selected_tool=None; tool_label=None; tool_focus=False
     previous_mouse=None
     try: previous_mouse=curses.mousemask(curses.BUTTON1_CLICKED|curses.BUTTON1_RELEASED)[1]
     except curses.error: pass
     field=TextField()
-    task=None; result=[]; errors=[]; done=threading.Event()
+    task=None; result=[]; errors=[]; presentation=[]; done=threading.Event()
     request_context=None
     approvals=queue.SimpleQueue()
     install_exit_handler()
@@ -1290,11 +1325,22 @@ def chat(nav):
                     if not field.value: field.replace(pending['content'])
                 else:
                     messages.append({'role':'assistant','content':result[0]})
-                    transcript.append({'role':'assistant','content':result[0]})
+                    displayed={'role':'assistant','content':result[0]}
+                    if presentation: displayed['_policy_result']=presentation[0]
+                    transcript.append(displayed)
                     offset=10**9; status=normal_status
             try: key=read_key(nav.screen,100)
             except curses.error: continue
             if key in ('\x1b','\x1d'): return
+            if policy_chat and key=='O' and not field.value and task is None:
+                cursor(False); nav.screen.timeout(-1)
+                try:
+                    if native: portrait(False)
+                    _inspect_policy_original(nav,transcript)
+                finally:
+                    if native: portrait(True)
+                    nav.screen.timeout(100); cursor(True)
+                continue
             open_tools=key=='\x14' or (tool_focus and key in ('\n','\r',curses.KEY_ENTER,' '))
             if key==curses.KEY_MOUSE:
                 try:
@@ -1342,7 +1388,7 @@ def chat(nav):
                 if manual is not None: value+='\n[Selected tool: '+tool_label+']'
                 selected_tool=None; tool_label=None; tool_focus=False
                 field.replace('')
-                pending={'role':'user','content':value}; result=[]; errors=[]; done=threading.Event()
+                pending={'role':'user','content':value}; result=[]; errors=[]; presentation=[]; done=threading.Event()
                 activity=queue.SimpleQueue()
                 approvals=queue.SimpleQueue()
                 # Replace a failed pending message only when explicitly retrying it.
@@ -1357,7 +1403,8 @@ def chat(nav):
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
                          context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals,
-                         mode_state=mode_state,mode_token=mode_token,discovery_status=discovery_status_snapshot):
+                         mode_state=mode_state,mode_token=mode_token,discovery_status=discovery_status_snapshot,
+                         presentation=presentation):
                     mcp_pending=False
                     try:
                         context.raise_if_cancelled()
@@ -1451,6 +1498,7 @@ def chat(nav):
                             capabilities['policy_discovery_status']=discovery_status
                             capabilities['policy_approval_handler']=lambda proposal,resolve: approvals.put((proposal,resolve))
                             capabilities['policy_execution_activity']=policy_execution_activity
+                            capabilities['policy_presentation_handler']=presentation.append
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)

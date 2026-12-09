@@ -11,8 +11,11 @@ def policy_reply(config, messages, *, context, **capabilities):
         raise ValueError('A Policy-bound request context is required.')
     context.raise_if_cancelled()
     if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata','policy_discovery_status',
-                         'policy_approval_handler','policy_execution_activity'}:
+                         'policy_approval_handler','policy_execution_activity','policy_presentation_handler'}:
         raise ValueError('Policy read-only chat does not support tool capabilities.')
+    presentation_handler=capabilities.get('policy_presentation_handler')
+    if presentation_handler is not None and not callable(presentation_handler):
+        raise ValueError('Invalid Policy presentation receiver.')
     from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy, policy_discovery_task
     from yes_man_llm_policy_resolver import resolve_selected_roles
     from yes_man_request import RequestCancelled
@@ -71,6 +74,8 @@ def policy_reply(config, messages, *, context, **capabilities):
                 raise ValueError('Read-only Policy conversation failed [phase='+phase+'; reason='+reason+
                                  ']. No retry was attempted.')
         raise ValueError('Read-only Policy conversation could not be completed. No fallback or retry was attempted.')
+    if presentation_handler is not None:
+        presentation_handler({'factual_answer':outcome['factual_answer'],'execution':outcome.get('execution')})
     return outcome['text']
 
 
