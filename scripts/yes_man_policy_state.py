@@ -56,7 +56,7 @@ class PolicyRequestState:
     This object performs no model/tool work and is not an authorization grant.
     """
     def __init__(self, policy_id, context, *, model_requests=6, discovery_requests=3, mcp_calls=8,
-                 execution_target=None):
+                 execution_target=None, single_operation_discovery=False):
         if (type(policy_id) is not str or _ID.fullmatch(policy_id) is None or
                 not isinstance(context,RequestContext) or context.execution_mode!=POLICY):
             raise ValueError('A stable policy identity and Policy request context are required.')
@@ -66,6 +66,9 @@ class PolicyRequestState:
             raise ValueError('Policy budgets must be nonnegative integers.')
         if execution_target is not None and (type(execution_target) is not str or not execution_target or mcp_calls!=1):
             raise ValueError('An explicit single-call target requires exactly one MCP reservation.')
+        if (type(single_operation_discovery) is not bool or
+                (single_operation_discovery and (execution_target is not None or mcp_calls!=1 or discovery_requests!=1))):
+            raise ValueError('Single-operation discovery requires one unbound MCP call and one discovery request.')
         self._context=context
         self._lock=threading.RLock()
         self._policy_id=policy_id
@@ -74,6 +77,31 @@ class PolicyRequestState:
         self._status='pending'
         self._stages=[]
         self._execution_target=execution_target
+        self._single_operation_discovery=single_operation_discovery
+
+    def bind_discovered_execution_target(self, canonical_name, *, expected_snapshot):
+        """Bind once after a single completed discovery selection; no authority.
+
+        The existing session receipt/handoff must still prove this metadata and
+        current eligibility before preparation or authorization can proceed.
+        """
+        with self._lock:
+            self._active()
+            if expected_snapshot!=self.snapshot(): raise ValueError('Policy target selection is stale.')
+            stage=self._stages[-1] if self._stages else None
+            if (not self._single_operation_discovery or self._execution_target is not None or
+                    len(self._stages)!=1 or stage['role']!='tool_discovery' or stage['status']!='completed' or
+                    self._remaining['mcp_calls']!=1 or type(canonical_name) is not str or
+                    stage['costs']!={'model_requests':1,'discovery_requests':1,'mcp_calls':0}):
+                raise ValueError('Policy target cannot be bound.')
+            output=stage.get('output')
+            if (type(output) is not dict or set(output)!={'tool_mapping','execution_authorized','advisory_only'} or
+                    output['execution_authorized'] is not False or output['advisory_only'] is not True):
+                raise ValueError('Policy discovery evidence is invalid.')
+            mapping=output['tool_mapping']
+            if type(mapping) is not dict or list(mapping)!=[canonical_name]:
+                raise ValueError('Policy discovery must select exactly one tool.')
+            self._execution_target=canonical_name
 
     def _observe_cancellation(self):
         if self._context.is_cancelled() and self._status=='pending':
@@ -173,6 +201,7 @@ class PolicyRequestState:
             self._observe_cancellation()
             return deepcopy({'policy_id':self._policy_id,'request_id':self._request_id,
                              'execution_target':self._execution_target,
+                             'single_operation_discovery':self._single_operation_discovery,
                              'status':self._status,'remaining':self._remaining,
                              'current_stage':self._stages[-1]['id'] if self._stages else None,
                              'assigned_role':self._stages[-1]['role'] if self._stages else None,

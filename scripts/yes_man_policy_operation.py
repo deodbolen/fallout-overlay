@@ -35,6 +35,33 @@ def explicit_policy_operation(messages):
     return {'canonical_name':target,'task':task}
 
 
+def natural_policy_operation(messages):
+    """Bounded phase-one list/show intent naming one enabled saved service.
+
+    Exact saved server labels identify scope only, never a tool or permission.
+    General discussion and requests without this grammar remain read-only chat.
+    Model output cannot establish intent, and compound/ambiguous requests reject.
+    """
+    latest=messages[-1]
+    text=latest['content'].strip()
+    if not re.match(r'(?i)^(?:please\s+)?(?:show|list|display)\s+',text): return None
+    import mcp_servers
+    servers=[mcp_servers.validate_server(row) for row in mcp_servers.load()['servers']]
+    matches=[server for server in servers if server['enabled'] and
+             re.search(r'(?<!\w)'+re.escape(server['name'])+r'(?!\w)',text,re.IGNORECASE)]
+    if not matches: return None
+    if (len(matches)!=1 or len(text)>256 or
+            re.search(r'(?i)\b(?:and|or|then|after|before|if|unless|without|not|never|instead|also)\b',text)):
+        raise ValueError('Request one clear MCP listing operation for one saved service. No tool was executed.')
+    # Phase one accepts a service followed by one resource noun, not embedded
+    # instructions, questions about commands, or a sequence of operations.
+    pattern=(r'(?:please\s+)?(?:show|list|display)\s+(?:me\s+)?(?:my\s+|the\s+)?'+
+             re.escape(matches[0]['name'])+r'\s+[\w-]+[.!?]?')
+    if re.fullmatch(pattern,text,re.IGNORECASE) is None:
+        raise ValueError('Use one listing request such as Show me my <service> <resource>. No tool was executed.')
+    return {'natural_language':True,'server_id':matches[0]['id'],'task':text}
+
+
 def run_single_policy_operation(messages, selected_policy, context, intent, discovery_metadata,
                                  approval_handler, execution_activity):
     """Worker-only fixed workflow, one reserved/submitted MCP call maximum.
@@ -77,34 +104,49 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         if context.execution_mode!=POLICY or threading.current_thread() is threading.main_thread(): raise ValueError
         if not callable(approval_handler) or not callable(execution_activity): raise ValueError
         expected=explicit_policy_operation(messages)
+        natural=expected is None
+        if natural: expected=natural_policy_operation(messages)
         if expected is None or expected!=intent: raise ValueError
-        target=expected['canonical_name']
+        target=None if natural else expected['canonical_name']
         mark('registry_validation','target_unavailable_or_stale')
         registry=build_policy_tool_registry(discovery_metadata)
-        if target not in registry['tool_mapping']: raise ValueError
+        if natural:
+            if not any(tool['server_id']==expected['server_id'] for tool in registry['tools']): raise ValueError
+        elif target not in registry['tool_mapping']: raise ValueError
         policy={key:deepcopy(selected_policy[key]) for key in
                 ('policy_id','policy_revision','selection_revision','revision')}
         mark('stage_handoff','initial_operation_state_rejected')
         state=PolicyRequestState(policy['policy_id'],context,model_requests=6,discovery_requests=1,
-                                 mcp_calls=1,execution_target=target)
+                                 mcp_calls=1,execution_target=target,single_operation_discovery=natural)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True)
         initial=state.snapshot()
-        # The explicit application intent already fixes the sole operation.
+        # Application intent fixes a single operation's scope. Natural-language
+        # intent binds its exact target only after a single discovery selection.
         # No pre-execution factual answer is needed or fabricated. Reserve the
         # actual discovery stage through the guarded planner before model I/O.
         discovery_stage=dispatch_next_stage(state,{'request_id':initial['request_id'],
-            'stage_id':None,'decision':'explicit_operation'})
+            'stage_id':None,'decision':'natural_operation' if natural else 'explicit_operation'})
         mark('tool_discovery','discovery_or_policy_rejected')
         session=PolicyDiscoverySession(context,discovery_metadata,limit=5,max_requests=1,selected_policy=policy)
-        discovered=session.discover('Select the exact canonical tool '+target+' for this requested operation: '+
-                                     expected['task'],discovery_metadata,state=state)
+        discovery_task=(expected['task'] if natural else
+                        'Select the exact canonical tool '+target+' for this requested operation: '+expected['task'])
+        discovered=session.discover(discovery_task,discovery_metadata,state=state)
         context.raise_if_cancelled()
         if discovered.get('status')!='success': raise ValueError
         mark('tool_discovery','requested_tool_not_selected')
-        if target not in discovered['tool_mapping']: raise ValueError
+        if natural:
+            mark('tool_discovery','single_tool_selection_required')
+            mapping=discovered['tool_mapping']
+            if len(mapping)!=1: raise ValueError
+            target=next(iter(mapping))
+            selected=next(tool for tool in registry['tools'] if tool['canonical_name']==target)
+            if selected['server_id']!=expected['server_id']: raise ValueError
+        elif target not in discovered['tool_mapping']: raise ValueError
         mark('stage_handoff','handoff_or_budget_rejected')
         state.complete_stage(discovery_stage['stage_id'],{'tool_mapping':deepcopy(discovered['tool_mapping']),
                              'execution_authorized':False,'advisory_only':True})
+        if natural:
+            state.bind_discovered_execution_target(target,expected_snapshot=state.snapshot())
         handoff=session.handoff(state,discovered,discovery_metadata,mcp_calls=1,execution_target=target)
         owner=PolicyMcpExecutionPreparation(session,state,context)
         mark('tool_proposal','proposal_rejected')

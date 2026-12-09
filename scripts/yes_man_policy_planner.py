@@ -20,6 +20,9 @@ def plan_next_stage(snapshot, outcome):
     Initial explicit_operation is application-owned and requires the state's
     exact single-operation target and one remaining MCP call. It starts real
     discovery without manufacturing a completed reasoning stage or evidence.
+    natural_operation requires a request-local single_operation_discovery flag,
+    one discovery attempt and one MCP allowance; the exact target is bound once
+    from a completed single selection before the existing receipt-backed handoff.
 
     Returns {status: ready, stage, role, costs} or {status: completed}.
     Invalid/stale/terminal outcomes and exhausted budgets raise fixed ValueError.
@@ -46,8 +49,13 @@ def plan_next_stage(snapshot, outcome):
                     re.fullmatch(MCP_TOOL_ALIAS_PATTERN,target) is None or
                     type(snapshot['remaining']['mcp_calls']) is not int or
                     snapshot['remaining']['mcp_calls']!=1): raise ValueError
+        if decision=='natural_operation':
+            if (last is not None or snapshot.get('single_operation_discovery') is not True or
+                    snapshot.get('execution_target') is not None or
+                    type(snapshot['remaining']['mcp_calls']) is not int or snapshot['remaining']['mcp_calls']!=1 or
+                    snapshot['remaining']['discovery_requests']!=1): raise ValueError
         transitions={None:{'simple_chat':'personality','reason':'reasoning',
-                           'explicit_operation':'tool_discovery'},
+                           'explicit_operation':'tool_discovery','natural_operation':'tool_discovery'},
                      'reasoning':{'answer':'personality','need_tools':'tool_discovery','need_reasoning':'reasoning'},
                      'tool_discovery':{'tools_selected':'tool_execution','propose_tool':'tool_execution',
                                        'no_tools':'personality','need_reasoning':'reasoning'},

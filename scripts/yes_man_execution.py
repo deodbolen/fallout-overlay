@@ -18,8 +18,9 @@ def policy_reply(config, messages, *, context, **capabilities):
     from yes_man_request import RequestCancelled
     classification=classify_read_only_policy(messages,
         manual_tool_selected=capabilities.get('policy_manual_tool_selected',False))
-    from yes_man_policy_operation import explicit_policy_operation, run_single_policy_operation
+    from yes_man_policy_operation import explicit_policy_operation, natural_policy_operation, run_single_policy_operation
     operation=explicit_policy_operation(messages)
+    if operation is None: operation=natural_policy_operation(messages)
     discovery_task=policy_discovery_task(messages)
     if discovery_task is not None or operation is not None:
         progress=capabilities.get('policy_discovery_status')
