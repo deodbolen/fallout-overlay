@@ -150,7 +150,10 @@ class PolicyMcpExecutionPreparation:
             context.raise_if_cancelled()
             if result.get('status')!='success':
                 if result.get('reason') in ('named_tool_choice_invalid','named_tool_choice_unsupported',
-                                             'named_tool_choice_request_rejected'):
+                                             'named_tool_choice_request_rejected',
+                                             'gateway_or_provider_request_rejected','provider_authentication_rejected',
+                                             'malformed_native_tool_call_envelope','provider_response_incomplete',
+                                             'provider_response_error'):
                     mark('tool_proposal',result['reason'])
                 elif result.get('reason')=='malformed_tool_call_envelope':
                     mark('tool_proposal','proposal_malformed_tool_call_envelope')
@@ -161,9 +164,14 @@ class PolicyMcpExecutionPreparation:
             if type(proposed_calls) is not list:
                 mark('tool_proposal','proposal_malformed_tool_call_envelope'); raise ValueError
             if not proposed_calls:
-                mark('tool_proposal','proposal_zero_tool_calls'); raise ValueError
+                # Ordinary text, including JSON-like text or markup, is NOT a
+                # native function call. Only its presence is diagnosed.
+                text=result.get('text')
+                mark('tool_proposal','provider_text_without_native_call' if type(text) is str and text.strip()
+                     else 'provider_zero_native_calls')
+                raise ValueError
             if len(proposed_calls)>1:
-                mark('tool_proposal','proposal_multiple_tool_calls'); raise ValueError
+                mark('tool_proposal','provider_multiple_native_calls'); raise ValueError
             mark('tool_proposal','proposal_malformed_tool_call_envelope')
             message=result.get('message')
             if type(message) is not dict or message.get('tool_calls')!=proposed_calls: raise ValueError

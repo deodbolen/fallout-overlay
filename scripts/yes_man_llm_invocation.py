@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 
 from yes_man_request import RequestContext, RequestCancelled
-from yes_man_tools import NamedToolChoiceError
+from yes_man_tools import NamedToolChoiceError, ModelToolResponseError
 
 
 def _json_snapshot(value):
@@ -97,7 +97,7 @@ def invoke_role_model(resolved_connection, request, context=None):
         if text is not None and type(text) is not str: raise ValueError
         calls=message.get('tool_calls')
         if calls is None: calls=[]
-        reason='malformed_tool_call_envelope'
+        reason='malformed_native_tool_call_envelope'
         if type(calls) is not list: raise ValueError
         for call in calls:
             if (type(call) is not dict or call.get('type','function')!='function' or
@@ -109,6 +109,10 @@ def invoke_role_model(resolved_connection, request, context=None):
         return {'status':'success','text':text or '', 'tool_calls':deepcopy(calls),'message':message}
     except RequestCancelled:
         raise
+    except ModelToolResponseError as error:
+        request_context.raise_if_cancelled()
+        return {'status':'error','text':'','tool_calls':[],'reason':error.reason,
+                'error':'Provider native function-call response was rejected or invalid. No MCP tool was executed.'}
     except NamedToolChoiceError as error:
         request_context.raise_if_cancelled()
         return {'status':'error','text':'','tool_calls':[],'reason':error.reason,

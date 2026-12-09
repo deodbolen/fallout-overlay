@@ -8,7 +8,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 from urllib.error import HTTPError, URLError
 from ssh_manager import config_dir, atomic_json
 from yes_man_request import RequestContext
-from yes_man_tools import ToolRegistry, NamedToolChoiceError
+from yes_man_tools import ToolRegistry, NamedToolChoiceError, ModelToolResponseError
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN, LEGACY_MCP_TOOL_ALIAS_PATTERN
 import yes_man_tool_settings
 import yes_man_profile_store as profile_store
@@ -846,18 +846,61 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
             raw=response.read(4*1024*1024+1)
         if len(raw)>4*1024*1024: raise ValueError('Server reply is too large.')
         data=json.loads(raw)
+        if tool_choice is not None:
+            # Only structured rejection signals are classified. Never inspect
+            # assistant prose for instructions or turn it into native calls.
+            provider_error=data.get('error') if isinstance(data,dict) else None
+            rejection_codes={'content_filter','content_policy_violation','policy_violation',
+                             'prompt_injection_detected','guardrail_violation'}
+            if (isinstance(provider_error,dict) and isinstance(provider_error.get('code'),str) and
+                    provider_error['code'] in rejection_codes):
+                raise ModelToolResponseError('gateway_or_provider_request_rejected')
+            if provider_error: raise ModelToolResponseError('provider_response_error')
         if responses:
             from yes_man_responses import response_message
-            message=response_message(data)
+            if tool_choice is not None:
+                if not isinstance(data,dict) or data.get('status','completed')!='completed':
+                    raise ModelToolResponseError('provider_response_incomplete')
+                try: message=response_message(data)
+                except ValueError:
+                    raise ModelToolResponseError('malformed_native_tool_call_envelope') from None
+                for item in data.get('output',[]):
+                    if isinstance(item,dict) and item.get('type')=='message':
+                        if any(isinstance(block,dict) and block.get('type')=='refusal' for block in item.get('content',[])):
+                            raise ModelToolResponseError('gateway_or_provider_request_rejected')
+            else: message=response_message(data)
         else:
+            if tool_choice is not None and not ollama:
+                choices=data.get('choices') if isinstance(data,dict) else None
+                if not isinstance(choices,list) or len(choices)!=1 or not isinstance(choices[0],dict):
+                    raise ModelToolResponseError('malformed_native_tool_call_envelope')
+                if not isinstance(choices[0].get('message'),dict):
+                    raise ModelToolResponseError('malformed_native_tool_call_envelope')
+                if choices[0].get('finish_reason')=='content_filter':
+                    raise ModelToolResponseError('gateway_or_provider_request_rejected')
             message=data['message'] if ollama else data['choices'][0]['message']
+        if tool_choice is not None:
+            if not isinstance(message,dict) or message.get('role')!='assistant':
+                raise ModelToolResponseError('malformed_native_tool_call_envelope')
+            if message.get('refusal'):
+                raise ModelToolResponseError('gateway_or_provider_request_rejected')
         if not isinstance(message,dict): raise ValueError('Invalid server reply.')
         return message
     except HTTPError as error:
-        if tool_choice is not None and error.code in (400,404,405,415,422,501):
+        if tool_choice is not None and error.code in (400,401,403,404,405,415,422,501):
             # This identifies rejection of the named-choice request, not proof
             # that tool_choice alone caused it. Never echo a reflected body.
-            error.close()
+            try:
+                try:
+                    rejected=json.loads(error.read(8192))
+                    detail=rejected.get('error') if isinstance(rejected,dict) else None
+                    code=detail.get('code') if isinstance(detail,dict) else None
+                except Exception: code=None
+            finally: error.close()
+            if error.code==401: raise ModelToolResponseError('provider_authentication_rejected') from None
+            if error.code==403 or (isinstance(code,str) and code in {'content_filter','content_policy_violation','policy_violation',
+                                          'prompt_injection_detected','guardrail_violation'}):
+                raise ModelToolResponseError('gateway_or_provider_request_rejected') from None
             raise NamedToolChoiceError('named_tool_choice_request_rejected') from None
         if error.code==504:
             # A received HTTP status is not our local socket timeout. Do not

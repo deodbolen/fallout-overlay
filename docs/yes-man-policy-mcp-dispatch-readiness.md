@@ -111,6 +111,25 @@ of a named-choice request receives a fixed compatibility category, without
 echoing response bodies or implying tool_choice was necessarily the only cause.
 No tool call is synthesized from prose and no failed request is retried.
 
+Explicit-operation Reasoning now uses operation-specific instructions: the
+application owns discovery, authorization and execution, and Reasoning cannot
+call or authorize tools. It does not receive the ordinary read-only assertion
+that all tools are unavailable. Post-execution Reasoning also no longer receives
+the advisory-only instruction that no tool executed; it uses recorded outcomes.
+Ordinary read-only chat and the Personality prompt remain unchanged.
+
+Named-choice response diagnostics distinguish `provider_text_without_native_call`,
+`provider_zero_native_calls`, `provider_multiple_native_calls`,
+`malformed_native_tool_call_envelope`, `provider_response_incomplete` and explicit
+`gateway_or_provider_request_rejected`. Only structured error codes, HTTP denial,
+content_filter finish reasons or provider refusal envelopes establish the last
+category; arbitrary refusal-looking prose is not interpreted as gateway proof.
+The existing Responses adapter reads only output items of type function_call;
+the Chat adapter reads message.tool_calls. JSON-like content remains assistant
+text, even when it resembles a call. No demonstrated prose-normalization defect
+was found, and no text repair/conversion was introduced. Gateway/provider support
+for emitting native calls still requires live validation outside this increment.
+
 `yes_man_policy_operation.run_single_policy_operation()` binds that explicit
 target to the original Policy context/state, with six model requests, one
 discovery selection and one MCP call. Tool Discovery must select the exact
