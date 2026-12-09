@@ -49,10 +49,29 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
     without model fallback, replay, retry or another tool call.
     """
     state=None; started=False; settled=False; observed=None
+    diagnostic_lock=threading.Lock()
+    current={'phase':'intent_validation','reason':'invalid_intent_or_worker'}
+    phases={'intent_validation','registry_validation','initial_reasoning','tool_discovery',
+            'stage_handoff','tool_proposal','schema_preparation','execution_submission',
+            'approval','dispatcher_response','answer_continuation'}
+    def mark(phase,reason):
+        # Only application code calls this hook; no model text/exception data.
+        if phase in phases and type(reason) is str and re.fullmatch(r'[a-z_]{1,64}',reason):
+            with diagnostic_lock: current.update(phase=phase,reason=reason)
+    def failure(evidence=None, *, cancelled=False):
+        certainty='uncertain_send' if started else 'definitely_not_sent'
+        if type(evidence) is dict and evidence.get('execution_certainty') in (
+                'definitely_not_sent','uncertain_send','confirmed_response'):
+            certainty=evidence['execution_certainty']
+        with diagnostic_lock: detail=dict(current,execution_certainty=certainty)
+        return result('cancelled' if cancelled else 'error',diagnostic=detail,
+            error='Policy MCP operation '+('cancelled' if cancelled else 'failed')+
+            ' [phase='+detail['phase']+'; reason='+detail['reason']+'; certainty='+certainty+
+            ']. No retry was attempted.')
     def result(status,**fields):
         if state is not None: fields['request_id']=state.snapshot()['request_id']
         return dict(fields,status=status)
-    if not isinstance(context,RequestContext): return result('error',error='A Policy request context is required.')
+    if not isinstance(context,RequestContext): return failure()
     try:
         context.raise_if_cancelled()
         if context.execution_mode!=POLICY or threading.current_thread() is threading.main_thread(): raise ValueError
@@ -60,10 +79,12 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         expected=explicit_policy_operation(messages)
         if expected is None or expected!=intent: raise ValueError
         target=expected['canonical_name']
+        mark('registry_validation','target_unavailable_or_stale')
         registry=build_policy_tool_registry(discovery_metadata)
         if target not in registry['tool_mapping']: raise ValueError
         policy={key:deepcopy(selected_policy[key]) for key in
                 ('policy_id','policy_revision','selection_revision','revision')}
+        mark('initial_reasoning','reasoning_or_policy_rejected')
         state=PolicyRequestState(policy['policy_id'],context,model_requests=6,discovery_requests=1,
                                  mcp_calls=1,execution_target=target)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True)
@@ -71,22 +92,32 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         plan=continuation.reserve({'request_id':initial['request_id'],'stage_id':None,'decision':'reason'})
         answer=continuation.invoke(plan['stage_id'],messages)
         if answer.get('status')!='success': raise ValueError
+        mark('tool_discovery','discovery_or_policy_rejected')
         session=PolicyDiscoverySession(context,discovery_metadata,limit=5,max_requests=1,selected_policy=policy)
         discovery_stage=dispatch_next_stage(state,{'request_id':initial['request_id'],
             'stage_id':plan['stage_id'],'decision':'need_tools'})
         discovered=session.discover('Select the exact canonical tool '+target+' for this requested operation: '+
                                      expected['task'],discovery_metadata,state=state)
         context.raise_if_cancelled()
-        if discovered.get('status')!='success' or target not in discovered['tool_mapping']: raise ValueError
+        if discovered.get('status')!='success': raise ValueError
+        mark('tool_discovery','requested_tool_not_selected')
+        if target not in discovered['tool_mapping']: raise ValueError
+        mark('stage_handoff','handoff_or_budget_rejected')
         state.complete_stage(discovery_stage['stage_id'],{'tool_mapping':deepcopy(discovered['tool_mapping']),
                              'execution_authorized':False,'advisory_only':True})
         handoff=session.handoff(state,discovered,discovery_metadata,mcp_calls=1,execution_target=target)
         owner=PolicyMcpExecutionPreparation(session,state,context)
-        prepared=owner.propose(handoff,expected['task'],discovery_metadata,_single_execution=True)
+        mark('tool_proposal','proposal_rejected')
+        prepared=owner.propose(handoff,expected['task'],discovery_metadata,_single_execution=True,_diagnostics=mark)
         context.raise_if_cancelled()
+        mark('execution_submission','submission_or_lifecycle_rejected')
         execution_activity('started',None)
         started=True
-        execution=policy_prepared_call(owner,prepared,lambda:discovery_metadata,context,on_approval=approval_handler)
+        execution=policy_prepared_call(owner,prepared,lambda:discovery_metadata,context,
+                                       on_approval=approval_handler,_diagnostics=mark)
+        # The guarded callback/bridge is the source of certainty, not phase.
+        observed={key:execution.get(key) for key in ('execution_certainty','response_kind','application_error')}
+        if execution.get('status')!='error': mark('dispatcher_response','response_correlation_rejected')
         if execution.get('request_id')!=initial['request_id'] or execution.get('stage_id')!=handoff['stage']['stage_id']:
             raise ValueError
         safe={key:execution[key] for key in ('status','execution_certainty','response_kind','application_error',
@@ -96,10 +127,10 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         settled=True
         context.raise_if_cancelled()
         if execution.get('execution_certainty')=='uncertain_send' or execution.get('status')=='error':
-            return result('error',code='execution_uncertain',execution=safe,
-                          error='Policy MCP operation failed or its outcome is uncertain. No retry was attempted.')
+            return failure(safe)
         if execution.get('status')=='cancelled': context.cancel(); raise RequestCancelled('Request cancelled.')
         if execution.get('status') not in ('success','denied'): raise ValueError
+        mark('answer_continuation','result_summary_or_continuation_rejected')
         safe['summary']=('Invocation denied. No tool was executed.' if execution['status']=='denied' else
             'Untrusted, bounded and redacted MCP response (not proof of business success): '+
             _display_text(approval_display('MCP','result',execution['result'])['arguments'],3400))
@@ -117,17 +148,15 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         if started and not settled:
             execution_activity('settled',dict(getattr(error,'execution_evidence',{}),status='cancelled'))
         if state is not None: state.snapshot()
-        return result('cancelled')
+        return failure(observed if observed is not None else getattr(error,'execution_evidence',None),cancelled=True)
     except Exception as error:
         if started and not settled:
             execution_activity('settled',dict(getattr(error,'execution_evidence',{}),status='error'))
-        if context.is_cancelled(): return result('cancelled')
+        if context.is_cancelled():
+            return failure(observed if observed is not None else getattr(error,'execution_evidence',None),cancelled=True)
         if state is not None:
             snapshot=state.snapshot()
             if snapshot['status']=='pending' and snapshot['current_stage']:
                 try: state.fail_stage(snapshot['current_stage'])
                 except (ValueError,RequestCancelled): pass
-        if observed is not None:
-            return result('error',execution=observed,
-                error='The MCP invocation produced an outcome, but answer continuation failed. No retry was attempted.')
-        return result('error',error='Single Policy MCP operation was rejected or failed. No retry was attempted.')
+        return failure(observed if observed is not None else getattr(error,'execution_evidence',None))

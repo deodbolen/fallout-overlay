@@ -193,7 +193,8 @@ def policy_proposal_approval(owner, proposal, current_discovery_metadata, contex
     return result['approval_outcome']
 
 
-def policy_prepared_call(owner, prepared, current_discovery_metadata, context, *, on_approval):
+def policy_prepared_call(owner, prepared, current_discovery_metadata, context, *, on_approval,
+                         _diagnostics=None):
     """Worker bridge prerequisite, deliberately NOT wired to live Policy chat.
 
     Only owner.dispatch() may accept the stored executable preparation. Proposal
@@ -223,7 +224,8 @@ def policy_prepared_call(owner, prepared, current_discovery_metadata, context, *
                                                 'arguments':deepcopy(stored['arguments'])}}]}
     def submit(completed,adapter):
         return owner.dispatch(stored,current_discovery_metadata,None,completed,
-                              schedule=lambda callback:callback(),request_approval=adapter)
+                              schedule=lambda callback:callback(),request_approval=adapter,
+                              _diagnostics=_diagnostics)
     response=mcp_tool_response(message,stored['tool_mapping'],'OpenAI compatible',context,
                                 on_approval=on_approval,_policy_dispatch_request=submit)
     try: context.raise_if_cancelled()

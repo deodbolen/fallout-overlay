@@ -100,7 +100,7 @@ def stage_mcp_tool_definitions(model_records, registry):
 def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                 context, on_complete, *, schedule=None, request_approval=None,
                                 pre_dispatch_guard=None, include_execution_evidence=False,
-                                approval_only=False):
+                                approval_only=False, _diagnostics=None):
     """Coordinate one trusted invocation asynchronously; return its fresh ID.
 
     on_complete(outcome) runs once on the GTK main loop. Outcomes contain
@@ -136,6 +136,10 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     lock = threading.Lock()
     state = {'completed': False, 'attempted': False, 'approval_handled': False}
     evidence=McpExecutionEvidence()
+    def mark(phase,reason):
+        if callable(_diagnostics):
+            try: _diagnostics(phase,reason)
+            except Exception: pass
 
     def complete(status, result=None):
         with lock:
@@ -174,6 +178,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             state['attempted'] = True
         try:
             request_context.raise_if_cancelled()
+            mark('execution_submission','current_authorization_rejected')
             # Reject policy switches while the user was considering approval;
             # the dispatcher performs another check and checks after initialize.
             if revalidate_tool_permission(model_tool_name, mapping) != authorization:
@@ -191,6 +196,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                             context=request_context,
                                             invocation_id=invocation_id, approval=approval,
                                             execution_evidence=evidence,
+                                            **({'_diagnostics':_diagnostics} if _diagnostics is not None else {}),
                                             **({'pre_dispatch_guard':pre_dispatch_guard}
                                                if pre_dispatch_guard is not None else {}))
             complete('success', result)
@@ -210,6 +216,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     def prepare():
         try:
             request_context.raise_if_cancelled()
+            mark('execution_submission','current_authorization_rejected')
             authorization = revalidate_tool_permission(model_tool_name, mapping)
             if authorization['approval'] == 'always_allow':
                 execute(authorization)
@@ -244,6 +251,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                     approval.cancel()
                     complete('error')
 
+            mark('approval','approval_request_or_decision_failed')
             request_approval(dialog, approval,
                                         display_name=authorization['tool_name'],
                                         server_name=server['name'], on_complete=resolved,
@@ -259,7 +267,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
 
 def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=None,
                            *, invocation_id=None, approval=None, pre_dispatch_guard=None,
-                           execution_evidence=None):
+                           execution_evidence=None, _diagnostics=None):
     """Execute one currently permitted invocation, without retries.
 
     Always Ask requires a trusted, exact single-use InvocationApproval. It is
@@ -287,6 +295,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         raise ValueError('A valid MCP execution evidence object is required.')
     evidence._claim()
     transport = None
+    def mark(phase,reason):
+        if callable(_diagnostics):
+            try: _diagnostics(phase,reason)
+            except Exception: pass
     try:
         def checkpoint():
             if context is not None:
@@ -319,6 +331,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
                 raise ValueError
             return server
 
+        mark('execution_submission','authorization_or_arguments_rejected')
         checkpoint()
         if pre_dispatch_guard is not None and not callable(pre_dispatch_guard): raise ValueError
         if not isinstance(arguments, dict):
@@ -338,6 +351,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
             InvocationApproval.consume(approval, invocation_id, model_tool_name,
                                        authorization['server_id'], authorization['tool_name'], proposed)
         checkpoint()
+        mark('execution_submission','transport_initialization_failed')
         transport = create_runtime_transport(server)
         checkpoint()
         if server['transport'] == 'stdio':
@@ -345,6 +359,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         checkpoint()
         transport.initialize(timeout=10)
         checkpoint()
+        mark('execution_submission','pre_dispatch_revalidation_rejected')
         current = revalidate_tool_permission(model_tool_name, mapping)
         if current != authorization:
             raise ValueError
@@ -361,6 +376,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         # Mark at the actual invocation boundary, not worker startup. Once the
         # transport is entered, errors cannot establish definite non-execution.
         evidence._attempt()
+        mark('dispatcher_response','transport_response_failed')
         try:
             result = transport.request('tools/call', {
                 'name': authorization['tool_name'], 'arguments': proposed}, timeout=10)
@@ -371,6 +387,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
             evidence._response({'isError':error.application_error},remote_error=error.remote_error)
             raise
         evidence._response(result)
+        mark('dispatcher_response','post_response_cancellation_or_cleanup_failed')
         checkpoint()
         return result
     except RequestCancelled as error:

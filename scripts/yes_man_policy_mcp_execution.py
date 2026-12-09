@@ -95,7 +95,8 @@ class PolicyMcpExecutionPreparation:
         with self._lock:
             return deepcopy(self._outcomes)
 
-    def propose(self, handoff, user_task, current_discovery_metadata, *, _single_execution=False):
+    def propose(self, handoff, user_task, current_discovery_metadata, *, _single_execution=False,
+                _diagnostics=None):
         """One Tool Execution model proposal, NEVER approval or dispatch.
 
         Requires a session-issued proposal_only handoff with one reserved model
@@ -110,7 +111,12 @@ class PolicyMcpExecutionPreparation:
         context.raise_if_cancelled()
         claimed=False
         stage_id=None
+        def mark(phase,reason):
+            if callable(_diagnostics):
+                try: _diagnostics(phase,reason)
+                except Exception: pass
         try:
+            mark('tool_proposal','proposal_context_or_budget_rejected')
             if threading.current_thread() is threading.main_thread(): raise ValueError
             if type(user_task) is not str or not user_task.strip() or len(user_task)>16384: raise ValueError
             if type(_single_execution) is not bool: raise ValueError
@@ -136,16 +142,22 @@ class PolicyMcpExecutionPreparation:
                 'identities or missing argument values. Do not claim execution, approval, results '
                 'or read-only safety. This stage only proposes; execution requires independent application authorization.'},
                 {'role':'user','content':user_task}], 'tool_definitions':selection['definitions']}
+            mark('tool_proposal','proposal_model_request_failed')
             result=_invoke_policy_model(self._session._policy,'tool_execution',request,context)
             context.raise_if_cancelled()
-            if result.get('status')!='success' or len(result.get('tool_calls',[]))!=1: raise ValueError
+            if result.get('status')!='success': raise ValueError
+            mark('tool_proposal','proposal_call_count_or_model_response_rejected')
+            if len(result.get('tool_calls',[]))!=1: raise ValueError
+            mark('tool_proposal','proposal_identity_or_json_arguments_rejected')
             calls=identify_mcp_tool_calls(result['message'],selection['tool_mapping'])
             if len(calls)!=1: raise ValueError
             call=calls[0]; canonical=call['model_tool_name']
             definition=next(row for row in selection['definitions'] if row['function']['name']==canonical)
+            mark('schema_preparation','arguments_or_schema_rejected')
             arguments=validate_policy_mcp_arguments(call['arguments'],definition['function']['parameters'])
             if _single_execution:
                 if canonical!=target: raise ValueError
+                mark('schema_preparation','executable_preparation_rejected')
                 return self.prepare(handoff,canonical,arguments,current_discovery_metadata)
             latest=self._session._validate_proposal_handoff(self._state,handoff,current_discovery_metadata,consume=True)
             if latest!=selection: raise ValueError
@@ -292,7 +304,7 @@ class PolicyMcpExecutionPreparation:
         return guard
 
     def dispatch(self, prepared, current_discovery_metadata, dialog, on_complete,
-                 *, schedule=None, request_approval=None):
+                 *, schedule=None, request_approval=None, _diagnostics=None):
         """Submit one stored prepared call to the existing approval coordinator.
 
         Returns its invocation ID; on_complete(outcome) uses the coordinator's
@@ -311,6 +323,11 @@ class PolicyMcpExecutionPreparation:
         conservatively; request cancellation remains on the original context.
         This internal method does not activate the live Policy conversation.
         """
+        def mark(phase,reason):
+            if callable(_diagnostics):
+                try: _diagnostics(phase,reason)
+                except Exception: pass
+        mark('execution_submission','preparation_or_guard_rejected')
         if not callable(on_complete): raise ValueError('A completion callback is required.')
         if schedule is not None and not callable(schedule): raise ValueError('Invalid completion scheduler.')
         if request_approval is not None and not callable(request_approval): raise ValueError('Invalid approval adapter.')
@@ -332,6 +349,8 @@ class PolicyMcpExecutionPreparation:
             with completion_lock:
                 if completed: return
                 completed=True
+            if type(raw) is dict and raw.get('execution_certainty') in ('uncertain_send','confirmed_response'):
+                mark('dispatcher_response','transport_or_response_rejected')
             outcome={'status':'error','execution_certainty':'uncertain_send',
                      'response_kind':None,'application_error':None,'application_status':'unknown',
                      'request_id':stored['request_id'],'stage_id':stored['stage_id'],
@@ -390,6 +409,7 @@ class PolicyMcpExecutionPreparation:
             else: schedule(finish)
 
         try:
+            mark('execution_submission','pre_dispatch_revalidation_rejected')
             claim=self._session._claim_execution_preparation(self._state,record['handoff'],
                 record['canonical_name'],current_discovery_metadata(),_recheck=True)
             if any(claim[key]!=stored[key] for key in ('definition','tool_mapping','request_id','stage_id')): raise ValueError
@@ -401,9 +421,10 @@ class PolicyMcpExecutionPreparation:
             return None
         try:
             from yes_man_mcp_runtime import coordinate_tool_invocation
+            mark('execution_submission','coordinator_submission_failed')
             return coordinate_tool_invocation(record['canonical_name'],stored['arguments'],stored['tool_mapping'],
                 dialog,context,deliver,schedule=schedule,request_approval=request_approval,
-                pre_dispatch_guard=guard,include_execution_evidence=True)
+                pre_dispatch_guard=guard,include_execution_evidence=True,_diagnostics=_diagnostics)
         except Exception:
             # If the coordinator raised while scheduling/launching, do not infer
             # non-execution: a worker may already own this invocation.
