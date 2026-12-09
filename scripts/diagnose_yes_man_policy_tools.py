@@ -1,15 +1,14 @@
 """Opt-in Tool Execution native-call probe; never executes a function.
 
 Invoke explicitly: python3 scripts/diagnose_yes_man_policy_tools.py --case A
-Case B additionally requires --canonical-name. C/D require the callable's
-trusted discovery_metadata snapshot from the navigator; there is no persisted
-cache to load in the standalone process. They fail without sending a request
-when that snapshot is unavailable. D also requires the exact operation task.
+Case B additionally requires --canonical-name. C/D obtain fresh metadata using
+the existing bounded MCP discovery client. D requires the exact operation task.
 Uses the selected policy's verified Tool Execution connection, not Standard's
 active profile. One model request at most; no MCP registration or dispatch.
 Only fixed categories, counts, booleans and HTTP status leave this module.
 """
 import argparse
+import hashlib
 import json
 import re
 import ssl
@@ -19,6 +18,7 @@ import yes_man
 from yes_man_llm_policy_resolver import resolve_selected_roles
 from yes_man_responses import response_message
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
+from yes_man_request import RequestContext
 
 
 def _pairs(items):
@@ -37,7 +37,33 @@ def _json(value):
     return json.loads(value,object_pairs_hook=_pairs,parse_constant=_invalid_constant)
 
 
-def diagnose(case='A',*,canonical_name=None,discovery_metadata=None,user_task=None):
+def _fresh_discovery(context,server_id=None):
+    """Initialize/list only; use saved connections, never caller-supplied schemas."""
+    import mcp_servers
+    from yes_man_mcp_test import run_discovery
+    document=mcp_servers.load()
+    servers=[mcp_servers.validate_server(row) for row in document['servers']]
+    ids=[server['id'] for server in servers]
+    if len(ids)!=len(set(ids)): raise ValueError
+    servers=[server for server in servers if server['enabled'] and
+             (server_id is None or server['id']==server_id)]
+    if not servers: raise ValueError
+    metadata={}
+    fields=('id','transport','url','bearer_token','command','args','env','cwd')
+    for server in servers:
+        context.raise_if_cancelled()
+        result=run_discovery(server,context=context)
+        context.raise_if_cancelled()
+        if result.get('ok') is not True: raise ValueError
+        encoded=json.dumps({key:server[key] for key in fields if key in server},
+                           sort_keys=True,separators=(',',':')).encode('utf-8')
+        metadata[server['id']]={'tools':result['tools'],
+            'connection_identity':hashlib.sha256(encoded).hexdigest()}
+    if mcp_servers.load()!=document: raise ValueError
+    return metadata
+
+
+def diagnose(case='A',*,canonical_name=None,user_task=None,server_id=None):
     """Return sanitized evidence from one native named-function request.
 
     Native Ollama named choice is unsupported by the existing adapter contract,
@@ -54,6 +80,7 @@ def diagnose(case='A',*,canonical_name=None,discovery_metadata=None,user_task=No
         report['provider_compatibility']=compatibility
         return report
     phase='configuration_unavailable'
+    context=RequestContext()
     try:
         if case not in ('A','B','C','D'): return fail('invalid_case')
         resolved=resolve_selected_roles()
@@ -71,7 +98,7 @@ def diagnose(case='A',*,canonical_name=None,discovery_metadata=None,user_task=No
                           'additionalProperties':False}}}
         messages=[{'role':'user','content':'Request the ping_test function once with an empty argument object.'}]
         name='ping_test'
-        if case!='A':
+        if case=='B' or (case in ('C','D') and canonical_name is not None):
             if (type(canonical_name) is not str or
                     re.fullmatch(MCP_TOOL_ALIAS_PATTERN,canonical_name) is None):
                 return fail('exact_canonical_name_required')
@@ -79,18 +106,20 @@ def diagnose(case='A',*,canonical_name=None,discovery_metadata=None,user_task=No
             definition['function']['name']=name
             messages=[{'role':'user','content':'Request the '+name+' function once with an empty argument object.'}]
         if case in ('C','D'):
-            # Application-owned metadata only, never a guessed schema or an
-            # arbitrary CLI JSON file. Building the registry rechecks current
-            # saved server fingerprints, enabled tools and exact identities.
-            if type(discovery_metadata) is not dict or not discovery_metadata:
-                return fail('trusted_discovery_unavailable')
+            if case=='D' and (type(user_task) is not str or not user_task.strip() or len(user_task)>16384):
+                return fail('exact_operation_task_required')
+            phase='metadata_discovery_failed'
+            discovery_metadata=_fresh_discovery(context,server_id)
             phase='trusted_definition_unavailable'
             from yes_man_policy_tool_registry import build_policy_tool_registry, select_policy_tools
             registry=build_policy_tool_registry(discovery_metadata)
-            matches=[tool for tool in registry['tools'] if tool['canonical_name']==name and
-                     tool['tool_name']=='dailyroll_list_profiles']
+            matches=[tool for tool in registry['tools'] if tool['tool_name']=='dailyroll_list_profiles' and
+                     (canonical_name is None or tool['canonical_name']==canonical_name)]
+            if len(matches)>1: return fail('ambiguous_trusted_definition')
             if len(matches)!=1: return fail('trusted_definition_unavailable')
+            name=matches[0]['canonical_name']
             definition=select_policy_tools(registry,[name],limit=1)['definitions'][0]
+            messages=[{'role':'user','content':'Request the '+name+' function once with an empty argument object.'}]
         model_request={'messages':messages,'tool_definitions':[definition],'tool_choice':name}
         if case=='D':
             if type(user_task) is not str or not user_task.strip() or len(user_task)>16384:
@@ -195,17 +224,24 @@ def diagnose(case='A',*,canonical_name=None,discovery_metadata=None,user_task=No
         return fail('local_request_timeout')
     except URLError as error:
         return fail('local_request_timeout' if isinstance(error.reason,TimeoutError) else 'connection_failed')
+    except KeyboardInterrupt:
+        context.cancel()
+        return fail('diagnostic_cancelled')
     except Exception:
         return fail(phase)
+    finally:
+        context.cancel()
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case',choices=('A','B','C','D'),default='A')
     parser.add_argument('--canonical-name',help='Exact canonical list_profiles identifier; never resolved approximately')
+    parser.add_argument('--server-id',help='Exact saved MCP server ID to discover for C/D; optional if unique')
     parser.add_argument('--task',help='Exact production operation task for case D (without Execute MCP tool prefix)')
     options=parser.parse_args()
-    report=diagnose(options.case,canonical_name=options.canonical_name,user_task=options.task)
+    report=diagnose(options.case,canonical_name=options.canonical_name,user_task=options.task,
+                    server_id=options.server_id)
     print(json.dumps(report,ensure_ascii=True,allow_nan=False,indent=2))
     return 0 if report['provider_compatibility']=='native_named_call_confirmed' else 1
 

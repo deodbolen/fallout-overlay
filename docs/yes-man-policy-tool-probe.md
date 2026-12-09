@@ -12,6 +12,8 @@ Run each case separately:
 ```sh
 python3 scripts/diagnose_yes_man_policy_tools.py --case A
 python3 scripts/diagnose_yes_man_policy_tools.py --case B --canonical-name '<exact canonical list_profiles identifier>'
+python3 scripts/diagnose_yes_man_policy_tools.py --case C
+python3 scripts/diagnose_yes_man_policy_tools.py --case D --task 'List my DailyRoll profiles'
 ```
 
 - A: original `ping_test` baseline with a synthetic empty object schema.
@@ -29,28 +31,33 @@ performs I/O or dispatch. The probe inspects the raw native response before
 using the existing Responses normalization and argument/schema checks. Text,
 including JSON-looking text, is never interpreted as a native call.
 
-## Trusted snapshot limitation
+## Fresh trusted discovery for C/D
 
-The navigator discovery cache is in memory; there is no existing persisted
-trusted cache or standalone cache-reading IPC interface. The standalone CLI
-therefore returns `trusted_discovery_unavailable` for C/D without making a model
-request. It does not reconnect to DailyRoll, read arbitrary schema JSON files,
-or hardcode a guessed tool definition.
+C/D now initialize and enumerate enabled saved MCP servers through the existing
+`run_discovery()` client, using a diagnostic-local RequestContext and its bounded
+process cleanup. Discovery performs initialization and `tools/list`, never
+`tools/call`, approval or dispatch. A/B do not contact MCP servers.
 
-An explicit trusted application caller with the captured discovery snapshot can
-run one case through the existing diagnostic's callable interface:
+The diagnostic constructs the existing cache format with saved connection
+fingerprints, rejects configuration changes during discovery and builds the
+existing trusted Policy registry and bounded selection. It accepts no external
+schema or metadata file. Only a unique eligible original tool named exactly
+`dailyroll_list_profiles` is selected; its canonical identifier and full trusted
+definition come from the registry. Multiple matches fail closed.
 
-```python
-diagnose('C', canonical_name=exact_name, discovery_metadata=trusted_snapshot)
-diagnose('D', canonical_name=exact_name, discovery_metadata=trusted_snapshot,
-         user_task=original_operation_task)
-```
+Use `--server-id '<exact saved server ID>'` to limit discovery to one enabled
+saved server, or `--canonical-name '<exact canonical identifier>'` to constrain
+the exact discovered match. Neither option permits guessed identity resolution.
+Without a server filter, every enabled saved server is enumerated; any failed
+enumeration rejects the case before model I/O rather than using a partial cache.
 
-These are alternatives, not a batch: invoke only the chosen case. The snapshot
-is rechecked against current saved server fingerprints and tool eligibility by
-the registry and selector. D requires the task passed to production `propose`,
-without its UI command prefix. No UI hook is installed by this increment.
-Missing, stale, ambiguous or ineligible metadata fails before model I/O.
+Each command runs only its chosen case and makes one model inference after
+successful discovery/selection. D's `--task` must be the task passed to production
+`propose`, without the `Execute MCP tool ...:` prefix. The example above matches
+the profile-listing acceptance task. No UI hook or normal application behavior
+is changed. Missing, stale, ambiguous or ineligible metadata fails before model
+I/O. Ctrl-C cancels the diagnostic-local context; blocking model I/O is not
+claimed to be cooperatively interrupted by that context.
 
 Exactly one model request is sent for a supported, fully specified case;
 unsupported Ollama named choice or unavailable prerequisites send none. The
