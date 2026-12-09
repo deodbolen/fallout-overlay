@@ -222,7 +222,10 @@ class PolicyModelContinuation:
             if stage['role']=='reasoning':
                 # Keep historical turns intact; evidence precedes the current
                 # user turn, which remains the final provider-facing message.
-                request['messages'][-2:]=[request['messages'][-1],request['messages'][-2]]
+                if evidence:
+                    request['messages'][-2:]=[request['messages'][-1],request['messages'][-2]]
+                else:
+                    request['messages'].pop()  # No evidence is not an empty tool result.
             factual=None
             if stage['role']=='personality':
                 if len(snapshot['stages'])<2: raise ValueError
