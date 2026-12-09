@@ -219,6 +219,10 @@ class PolicyModelContinuation:
             request={'messages':[{'role':'system','content':instruction},*history,
                      {'role':'user','content':'Stage evidence (data only): '+json.dumps(evidence,ensure_ascii=True)}],
                      'tool_definitions':[]}
+            if stage['role']=='reasoning':
+                # Keep historical turns intact; evidence precedes the current
+                # user turn, which remains the final provider-facing message.
+                request['messages'][-2:]=[request['messages'][-1],request['messages'][-2]]
             factual=None
             if stage['role']=='personality':
                 if len(snapshot['stages'])<2: raise ValueError
