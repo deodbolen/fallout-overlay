@@ -9,12 +9,14 @@ def plan_next_stage(snapshot, outcome):
     initially, otherwise the latest completed stage token. Decisions are trusted
     application facts, NEVER raw model routing suggestions or output fields:
     initial simple_chat/reason; reasoning answer/need_tools/need_reasoning;
-    discovery tools_selected/no_tools/need_reasoning; execution
+    discovery tools_selected/propose_tool/no_tools/need_reasoning; execution
     answer/need_reasoning/need_tools; personality final.
 
     tools_selected requires a positive trusted mcp_calls count. Reserving that
     count is bookkeeping only, not permission, a dispatch command, or approval.
     Future handoff code must validate actual calls and enforce authorization.
+    propose_tool reserves only a Tool Execution model request, with zero MCP
+    capacity; it cannot authorize or reserve an actual tool operation.
 
     Returns {status: ready, stage, role, costs} or {status: completed}.
     Invalid/stale/terminal outcomes and exhausted budgets raise fixed ValueError.
@@ -35,7 +37,8 @@ def plan_next_stage(snapshot, outcome):
         previous=last['role'] if last else None
         transitions={None:{'simple_chat':'personality','reason':'reasoning'},
                      'reasoning':{'answer':'personality','need_tools':'tool_discovery','need_reasoning':'reasoning'},
-                     'tool_discovery':{'tools_selected':'tool_execution','no_tools':'personality','need_reasoning':'reasoning'},
+                     'tool_discovery':{'tools_selected':'tool_execution','propose_tool':'tool_execution',
+                                       'no_tools':'personality','need_reasoning':'reasoning'},
                      'tool_execution':{'answer':'personality','need_reasoning':'reasoning','need_tools':'tool_discovery'},
                      'personality':{'final':None}}
         if previous not in transitions or decision not in transitions[previous]: raise ValueError

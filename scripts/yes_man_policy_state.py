@@ -130,6 +130,16 @@ class PolicyRequestState:
             self._pending(token)['status']='failed'
             self._status='failed'
 
+    def claim_tool_proposal_stage(self, token, *, expected_snapshot):
+        """Burn one model-only proposal stage; zero tool execution capacity."""
+        with self._lock:
+            stage=self._pending(token)
+            if (expected_snapshot!=self.snapshot() or stage['role']!='tool_execution' or
+                    stage['costs']['model_requests']!=1 or stage['costs']['mcp_calls']!=0 or
+                    stage.get('model_invocation_claimed')):
+                raise ValueError('Policy tool proposal stage is stale, unreserved, or already used.')
+            stage['model_invocation_claimed']=True
+
     def finish(self, *, expected_snapshot=None):
         with self._lock:
             self._active()

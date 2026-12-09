@@ -157,8 +157,21 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             # to reasoning. Zero MCP budget independently forbids execution.
             state.complete_stage(discovery_plan['stage_id'],{'tool_mapping':deepcopy(discovered['tool_mapping']),
                 'execution_authorized':False,'advisory_only':True})
+            preceding_stage=discovery_plan['stage_id']
+            if discovered['tool_mapping']:
+                from yes_man_policy_mcp_execution import PolicyMcpExecutionPreparation
+                handoff=session.handoff(state,discovered,discovery_metadata,proposal_only=True)
+                proposal=PolicyMcpExecutionPreparation(session,state,context).propose(
+                    handoff,advisory_discovery_task,discovery_metadata)
+                context.raise_if_cancelled()
+                preceding_stage=handoff['stage']['stage_id']
+                # No dispatchable preparation, arguments or schema is retained
+                # in conversation state. No approval/coordinator is invoked.
+                state.complete_stage(preceding_stage,{'proposal_only':True,
+                    'tool_mapping':deepcopy(proposal['tool_mapping']),
+                    'schema_validated':True,'execution_authorized':False,'execution_enabled':False})
             plan=continuation.reserve({'request_id':snapshot['request_id'],
-                'stage_id':discovery_plan['stage_id'],'decision':'need_reasoning'})
+                'stage_id':preceding_stage,'decision':'need_reasoning'})
             result=continuation.invoke(plan['stage_id'],history)
             context.raise_if_cancelled()
             if result.get('status')!='success': raise ValueError

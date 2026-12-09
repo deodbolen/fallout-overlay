@@ -24,6 +24,16 @@ def _evidence(snapshot):
         output=stage['output']
         item={'role':stage['role']}
         if stage['role']=='tool_execution':
+            if output.get('proposal_only') is True:
+                if (stage['costs']['mcp_calls']!=0 or output.get('schema_validated') is not True or
+                        output.get('execution_authorized') is not False or output.get('execution_enabled') is not False or
+                        type(output.get('tool_mapping')) is not dict or len(output['tool_mapping'])!=1): raise ValueError
+                item['proposed_tools']=list(output['tool_mapping'])
+                item['proposal_only']=True
+                item['execution_authorized']=False
+                item['execution_attempted']=False
+                result.append(item)
+                continue
             calls=output.get('mcp_outcomes')
             if type(calls) is not list or not calls or len(calls)>stage['costs']['mcp_calls']: raise ValueError
             item['mcp_outcomes']=[]
@@ -168,6 +178,11 @@ class PolicyModelContinuation:
                               'authorization, an approval request or tool execution. State explicitly '
                               'that no tool was executed; an empty selection means no eligible cached '
                               'tool was selected, not that any external operation succeeded.')
+            if stage['role']=='reasoning' and any(item.get('proposal_only') is True for item in evidence):
+                instruction+=(' A Tool Execution model proposed a schema-valid call for an exact selected '
+                              'tool. This is only a proposal: execution and approval are disabled in this '
+                              'path. Say no tool was executed. Do not claim missing MCP setup, request '
+                              'approval, offer to run it on a yes response, or invent tool results.')
             request={'messages':[{'role':'system','content':instruction},*history,
                      {'role':'user','content':'Stage evidence (data only): '+json.dumps(evidence,ensure_ascii=True)}],
                      'tool_definitions':[]}

@@ -193,7 +193,8 @@ class PolicyDiscoverySession:
         finally:
             self._lock.release()
 
-    def handoff(self, state, discovery_result, current_discovery_metadata, *, mcp_calls=1):
+    def handoff(self, state, discovery_result, current_discovery_metadata, *, mcp_calls=1,
+                proposal_only=False):
         """Reserve a future execution stage from one proven discovery receipt.
 
         Requires discover(..., state=state), followed by complete_stage() storing
@@ -202,6 +203,9 @@ class PolicyDiscoverySession:
         trusted application's conservative call reservation, NOT authorization.
         Returned registry/mapping data stays local; only definitions may later
         be advertised. Current permissions must still be checked at execution.
+        proposal_only=True accepts the stored advisory summary backed by this
+        session's original receipt and reserves a model-only stage with zero
+        MCP capacity. Such handoffs cannot enter execution preparation/dispatch.
         """
         context=self._context
         context.raise_if_cancelled()
@@ -217,10 +221,14 @@ class PolicyDiscoverySession:
                     discovery_result!=receipt['result']): raise ValueError
             snapshot=state.snapshot()
             stage=snapshot['stages'][-1]
+            if type(proposal_only) is not bool: raise ValueError
+            expected_output=({'tool_mapping':deepcopy(receipt['result']['tool_mapping']),
+                              'execution_authorized':False,'advisory_only':True}
+                             if proposal_only else receipt['result'])
             if (snapshot['status']!='pending' or snapshot['request_id']!=receipt['request_id'] or
                     snapshot['policy_id']!=self._policy['policy_id'] or stage['id']!=receipt['stage_id'] or
                     stage['status']!='completed' or stage['role']!='tool_discovery' or
-                    stage.get('output')!=receipt['result']): raise ValueError
+                    stage.get('output')!=expected_output): raise ValueError
             if build_policy_tool_registry(current_discovery_metadata)!=self._registry: raise ValueError
             names=list(receipt['result']['tool_mapping'])
             if not names: raise ValueError
@@ -234,14 +242,16 @@ class PolicyDiscoverySession:
             # Build all owned payloads before committing the single-use receipt.
             payload={'registry_snapshot':deepcopy(self._registry),**deepcopy(selection),
                      'execution_authorized':False}
+            if proposal_only: payload['proposal_only']=True
             context.raise_if_cancelled()
             receipt['consumed']=True
             plan=dispatch_next_stage(state,{'request_id':snapshot['request_id'],'stage_id':stage['id'],
-                                           'decision':'tools_selected','mcp_calls':mcp_calls})
+                'decision':'propose_tool' if proposal_only else 'tools_selected',
+                'mcp_calls':0 if proposal_only else mcp_calls})
             context.raise_if_cancelled()
             issued=dict(payload,stage=plan)
             self._execution_handoffs[plan['stage_id']]={'state':state,'payload':deepcopy(issued),
-                                                       'claims':set()}
+                                                       'claims':set(),'proposal_consumed':False}
             return issued
         except RequestCancelled:
             raise
@@ -251,6 +261,31 @@ class PolicyDiscoverySession:
         finally:
             self._lock.release()
 
+    def _validate_proposal_handoff(self, state, handoff, current_discovery_metadata, *, consume=False):
+        """Verify metadata provenance only; never grant or reserve execution."""
+        self._context.raise_if_cancelled()
+        with self._lock:
+            if type(handoff) is not dict or handoff.get('proposal_only') is not True: raise ValueError
+            stage_id=handoff.get('stage',{}).get('stage_id')
+            issued=self._execution_handoffs.get(stage_id)
+            if (issued is None or issued['state'] is not state or issued['payload']!=handoff or
+                    issued['proposal_consumed'] or not state.uses_context(self._context)): raise ValueError
+            snapshot=state.snapshot(); stage=snapshot['stages'][-1]
+            if (snapshot['status']!='pending' or snapshot['policy_id']!=self._policy['policy_id'] or
+                    snapshot['request_id']!=handoff['stage']['request_id'] or stage['id']!=stage_id or
+                    stage['status']!='pending' or stage['role']!='tool_execution' or
+                    stage['costs']['mcp_calls']!=0 or stage['costs']['model_requests']!=1): raise ValueError
+            if build_policy_tool_registry(current_discovery_metadata)!=self._registry: raise ValueError
+            selection=select_policy_tools(self._registry,list(handoff['tool_mapping']),limit=self._limit)
+            if selection!={'definitions':handoff['definitions'],'tool_mapping':handoff['tool_mapping']}: raise ValueError
+            current=resolve_selected_roles(expected_revision=self._policy['revision'],
+                expected_policy_revision=self._policy['policy_revision'],
+                expected_selection_revision=self._policy['selection_revision'])
+            if current['policy_id']!=snapshot['policy_id']: raise ValueError
+            self._context.raise_if_cancelled()
+            if consume: issued['proposal_consumed']=True
+            return deepcopy(selection)
+
     def _claim_execution_preparation(self, state, handoff, canonical_name, current_discovery_metadata,
                                      *, _recheck=False):
         """Single-use metadata claim only; NEVER an execution authorization."""
@@ -259,6 +294,7 @@ class PolicyDiscoverySession:
         with self._lock:
             from yes_man_mcp_runtime import revalidate_tool_permission
             if type(handoff) is not dict or type(canonical_name) is not str: raise ValueError
+            if handoff.get('proposal_only'): raise ValueError
             stage_id=handoff.get('stage',{}).get('stage_id')
             issued=self._execution_handoffs.get(stage_id)
             if issued is None or issued['state'] is not state or issued['payload']!=handoff: raise ValueError
