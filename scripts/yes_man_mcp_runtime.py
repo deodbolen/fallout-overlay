@@ -99,7 +99,8 @@ def stage_mcp_tool_definitions(model_records, registry):
 
 def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                 context, on_complete, *, schedule=None, request_approval=None,
-                                pre_dispatch_guard=None, include_execution_evidence=False):
+                                pre_dispatch_guard=None, include_execution_evidence=False,
+                                approval_only=False):
     """Coordinate one trusted invocation asynchronously; return its fresh ID.
 
     on_complete(outcome) runs once on the GTK main loop. Outcomes contain
@@ -111,6 +112,10 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     cleanup failure. Default callback payloads remain backward compatible.
     Trusted terminal callers may supply a callback scheduler and approval UI
     adapter; defaults preserve the GTK path. Neither is model-supplied data.
+    approval_only=True reuses permission/approval checks but NEVER enters the
+    dispatcher. 'approved' acknowledges a decision only, not reusable execution
+    authority. Any in-memory approval is cancelled before completion; certainty
+    remains definitely_not_sent. Default Standard behavior is unchanged.
     """
     import threading
     import uuid
@@ -123,6 +128,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
         from yes_man_mcp_approval import request_invocation_approval
         request_approval=request_invocation_approval
 
+    if type(approval_only) is not bool: raise ValueError('Invalid MCP approval-only capability.')
     if not all(callable(callback) for callback in (on_complete,schedule,request_approval)):
         raise ValueError('Invocation completion callback must be callable.')
     invocation_id = uuid.uuid4().hex
@@ -172,6 +178,15 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             # the dispatcher performs another check and checks after initialize.
             if revalidate_tool_permission(model_tool_name, mapping) != authorization:
                 raise ValueError
+            if approval_only:
+                if authorization['approval']=='always_ask':
+                    if not isinstance(approval,InvocationApproval) or approval.state!='approved': raise ValueError
+                    # This mode acknowledges an existing decision but cannot
+                    # export a live approval object for later tool execution.
+                    approval.cancel()
+                request_context.raise_if_cancelled()
+                complete('approved')
+                return
             result = invoke_authorized_tool(model_tool_name, proposed, mapping,
                                             context=request_context,
                                             invocation_id=invocation_id, approval=approval,
@@ -180,8 +195,10 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                                if pre_dispatch_guard is not None else {}))
             complete('success', result)
         except RequestCancelled:
+            if approval_only and approval is not None: approval.cancel()
             complete('cancelled')
         except Exception:
+            if approval_only and approval is not None: approval.cancel()
             complete('error')
 
     def start_worker(work):

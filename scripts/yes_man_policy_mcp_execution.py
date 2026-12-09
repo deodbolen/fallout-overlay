@@ -60,6 +60,7 @@ class PolicyMcpExecutionPreparation:
         self._lock=threading.Lock()
         self._outcomes=[]
         self._prepared={}
+        self._proposals={}
 
     def prepare(self, handoff, canonical_name, arguments, current_discovery_metadata):
         context=self._context
@@ -145,6 +146,9 @@ class PolicyMcpExecutionPreparation:
                 'request_id':snapshot['request_id'],'stage_id':stage_id,
                 'schema_validated':True,'execution_authorized':False,'execution_enabled':False}
             if 'tool_call_id' in call: proposal['tool_call_id']=call['tool_call_id']
+            with self._lock:
+                self._proposals[proposal['proposal_id']]={'proposal':deepcopy(proposal),
+                    'handoff':deepcopy(handoff),'approval_requested':False}
             return proposal
         except RequestCancelled:
             self._state.snapshot()
@@ -155,6 +159,77 @@ class PolicyMcpExecutionPreparation:
                 try: self._state.fail_stage(stage_id)
                 except ValueError: pass
             raise ValueError('Policy tool proposal is invalid, unavailable, stale, or already used. No tool was executed.') from None
+
+    def request_proposal_approval(self, proposal, current_discovery_metadata, dialog, on_complete,
+                                  *, schedule=None, request_approval=None):
+        """One asynchronous approval-only handoff to the EXISTING coordinator.
+
+        Accept only this instance's stored proposal while its original stage is
+        pending. A trusted cache reader and existing GTK dialog/approval adapter
+        are supplied by the host; no UI is created here. The existing live
+        conversation currently completes proposal stages immediately, so it must
+        explicitly pause that transition before using this internal entry point.
+
+        Callback status approved/denied/cancelled/error always has
+        execution_certainty=definitely_not_sent and execution_authorized=False.
+        'approved' records a user/policy decision, not a reusable execution token.
+        No approval object escapes the coordinator; no dispatch or retry occurs.
+        """
+        context=self._context
+        context.raise_if_cancelled()
+        if not callable(on_complete) or not callable(current_discovery_metadata): raise ValueError('Trusted approval callbacks are required.')
+        with self._lock:
+            if type(proposal) is not dict: raise ValueError('A stored Policy proposal is required.')
+            record=self._proposals.get(proposal.get('proposal_id'))
+            if record is None or record['approval_requested'] or record['proposal']!=proposal:
+                raise ValueError('Policy proposal is unknown, changed, or already submitted for approval.')
+            record['approval_requested']=True
+            stored=deepcopy(record['proposal'])
+
+        def recheck():
+            context.raise_if_cancelled()
+            selection=self._session._validate_proposal_handoff(self._state,record['handoff'],
+                current_discovery_metadata(),recheck=True)
+            canonical=stored['canonical_name']
+            if selection['tool_mapping'].get(canonical)!=stored['tool_mapping'][canonical]: raise ValueError
+            definition=next(row for row in selection['definitions'] if row['function']['name']==canonical)
+            if definition!=stored['definition']: raise ValueError
+            validate_policy_mcp_arguments(stored['arguments'],definition['function']['parameters'])
+            context.raise_if_cancelled()
+
+        # Invalid/stale submissions fail before creating any approval request.
+        recheck()
+        completed=False
+        completion_lock=threading.Lock()
+        def completed_approval(raw):
+            nonlocal completed
+            with completion_lock:
+                if completed: return
+                completed=True
+            outcome={'status':'error','proposal_id':stored['proposal_id'],
+                     'request_id':stored['request_id'],'stage_id':stored['stage_id'],
+                     'execution_certainty':'definitely_not_sent','execution_attempted':False,
+                     'execution_authorized':False,'execution_enabled':False}
+            try:
+                if (type(raw) is not dict or raw.get('status') not in ('approved','denied','cancelled','error') or
+                        raw.get('execution_certainty')!='definitely_not_sent' or raw.get('response_kind') is not None or
+                        raw.get('application_error') is not None): raise ValueError
+                if raw['status']=='approved': recheck()
+                outcome['status']=raw['status']
+                if type(raw.get('invocation_id')) is str: outcome['invocation_id']=raw['invocation_id']
+            except RequestCancelled:
+                outcome['status']='cancelled'
+            except Exception:
+                outcome['status']='error'
+            if context.is_cancelled(): outcome['status']='cancelled'
+            if outcome['status']=='error': outcome['error']='Policy proposal approval could not be confirmed. No tool was executed.'
+            with self._lock: self._outcomes.append(dict(outcome))
+            on_complete(outcome)
+
+        from yes_man_mcp_runtime import coordinate_tool_invocation
+        return coordinate_tool_invocation(stored['canonical_name'],stored['arguments'],stored['tool_mapping'],
+            dialog,context,completed_approval,schedule=schedule,request_approval=request_approval,
+            include_execution_evidence=True,approval_only=True)
 
     def make_pre_dispatch_guard(self, prepared, current_discovery_metadata):
         """Issue one restricting guard for the EXISTING authorized dispatcher.

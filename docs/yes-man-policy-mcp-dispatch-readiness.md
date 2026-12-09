@@ -80,6 +80,32 @@ This is a source inspection, not a tested readiness claim.
 
 ## Internal coordinator integration
 
+### Proposal approval without execution
+
+`PolicyMcpExecutionPreparation.request_proposal_approval()` accepts only a stored,
+unchanged proposal from the same preparation owner and still-pending request
+stage. It rechecks the session-issued handoff, current cached metadata, policy
+revisions, exact mapping and schema before requesting approval and again before
+reporting an approved decision. Repeated submission is rejected even if the
+first submission fails or is cancelled. Arguments and credentials are not put
+in outcome summaries.
+
+It uses `coordinate_tool_invocation(..., approval_only=True,
+include_execution_evidence=True)` with the existing UI adapter. Always Allow
+still requires current enabled permissions; Always Ask uses the existing
+InvocationApproval/UI decision flow. Denial remains denial. In this opt-in
+mode the coordinator never invokes the dispatcher, creates a transport, or
+calls tools/call. An approved in-memory approval is cancelled rather than
+exported as future execution authority. Callback status `approved` records only
+the decision; certainty is definitely_not_sent and execution_authorized remains
+false. Standard callers retain approval_only=False and their existing behavior.
+
+The live terminal conversation does not yet pass an approval adapter or retain
+the preparation owner while awaiting a decision: it completes proposal stages
+immediately. That integration must explicitly keep the stage pending and reuse
+the existing terminal/GTK callback bridge. This increment supplies the safe
+internal prerequisite, not another approval UI or an automatic execution route.
+
 `PolicyMcpExecutionPreparation.dispatch(prepared, current_discovery_metadata,
 dialog, on_complete, *, schedule=None, request_approval=None)` submits only an
 internally stored, unchanged, schema-validated preparation. It burns submission

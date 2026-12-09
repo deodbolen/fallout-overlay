@@ -261,7 +261,8 @@ class PolicyDiscoverySession:
         finally:
             self._lock.release()
 
-    def _validate_proposal_handoff(self, state, handoff, current_discovery_metadata, *, consume=False):
+    def _validate_proposal_handoff(self, state, handoff, current_discovery_metadata, *, consume=False,
+                                    recheck=False):
         """Verify metadata provenance only; never grant or reserve execution."""
         self._context.raise_if_cancelled()
         with self._lock:
@@ -269,7 +270,10 @@ class PolicyDiscoverySession:
             stage_id=handoff.get('stage',{}).get('stage_id')
             issued=self._execution_handoffs.get(stage_id)
             if (issued is None or issued['state'] is not state or issued['payload']!=handoff or
-                    issued['proposal_consumed'] or not state.uses_context(self._context)): raise ValueError
+                    not state.uses_context(self._context)): raise ValueError
+            if recheck:
+                if not issued['proposal_consumed'] or consume: raise ValueError
+            elif issued['proposal_consumed']: raise ValueError
             snapshot=state.snapshot(); stage=snapshot['stages'][-1]
             if (snapshot['status']!='pending' or snapshot['policy_id']!=self._policy['policy_id'] or
                     snapshot['request_id']!=handoff['stage']['request_id'] or stage['id']!=stage_id or
