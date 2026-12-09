@@ -80,6 +80,33 @@ This is a source inspection, not a tested readiness claim.
 
 ## Internal coordinator integration
 
+### Single-call live execution remains gated
+
+The current live Policy flow creates `PolicyRequestState(..., mcp_calls=0)`,
+uses a proposal-only handoff and stores no executable preparation. Its
+approval-only decisions are cancelled decision acknowledgements, not reusable
+execution credentials. The UI worker currently tracks unresolved MCP execution
+only for Standard's result bridge. Turning proposal approval into dispatch
+would bypass both budget and unresolved-operation ownership safeguards.
+
+`yes_man_mcp_terminal.policy_prepared_call()` is a worker-only prerequisite for
+an independently verified executable preparation. It reuses the existing
+terminal InvocationApproval adapter and `owner.dispatch()`; no second approval
+mechanism is installed. It requests a fresh execution authorization, not a prior
+approval-only decision. It returns the guarded coordinator's original result
+and certainty fields without passing them through legacy result formatting.
+Cancellation/delivery errors retain certainty evidence; missing completion after
+submission is conservatively uncertain_send. No retry is installed, and the
+callback closure retains the preparation owner/stage through late completion.
+Existing Standard calls do not use the private hook and retain their behavior.
+
+This prerequisite is deliberately not called by live Policy routing. Activation
+still requires one explicit application-owned operation intent, exactly one
+budgeted call, a verified executable preparation that cannot reuse any
+approval-only receipt, and UI unresolved-execution registration before dispatch.
+That guard must remain set after uncertain cancellation or delivery failure.
+The existing fixed read-only Reasoning/Personality request path is unchanged.
+
 ### Proposal approval without execution
 
 `PolicyMcpExecutionPreparation.request_proposal_approval()` accepts only a stored,
