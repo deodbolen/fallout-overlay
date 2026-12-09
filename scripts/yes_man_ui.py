@@ -54,7 +54,7 @@ def _begin_request(nav):
 
 
 def configure_execution_mode(nav):
-    """Save a preference; Policy permits only conservative read-only chat."""
+    """Save a preference; active/unresolved requests still block mode changes."""
     state=_execution_state(nav)
     with state['lock']:
         if state['active']: nav.message=MODE_BUSY; return
@@ -1219,7 +1219,7 @@ def chat(nav):
     activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
     if policy_chat:
-        normal_status='Policy read-only: conversation and general knowledge. No live tools or external actions. Esc: Back'
+        normal_status='Policy: chat or Execute MCP tool <exact canonical name>: <single task>. Esc: Back'
     status=normal_status
     selected_tool=None; tool_label=None; tool_focus=False
     previous_mouse=None
@@ -1308,7 +1308,7 @@ def chat(nav):
                 continue
             if open_tools:
                 if policy_chat:
-                    status='Policy read-only chat does not support tools, discovery or external actions.'
+                    status='Policy uses explicit Execute MCP tool <exact canonical name>: <single task>. The manual picker remains Standard-only.'
                     continue
                 if task is not None:
                     status='Wait for the current request before selecting a tool.'
@@ -1426,10 +1426,31 @@ def chat(nav):
                             if not capabilities: raise ValueError('Manual tools require a supported MCP response handler. No tool was executed.')
                             capabilities['manual_mcp_call']=manual
                         if context.execution_mode==execution_mode.POLICY:
+                            def policy_execution_activity(phase,outcome):
+                                nonlocal mcp_pending
+                                if phase=='started':
+                                    with mode_state['lock']:
+                                        if mode_state['uncertain']:
+                                            raise ValueError('An unresolved MCP operation blocks new execution. Restart before trying another operation.')
+                                        mcp_pending=True
+                                elif phase=='settled':
+                                    known=isinstance(outcome,dict)
+                                    certainty=outcome.get('execution_certainty') if known else None
+                                    state=outcome.get('status') if known else None
+                                    resolved=((state=='success' and certainty=='confirmed_response') or
+                                              (state=='denied' and certainty=='definitely_not_sent'))
+                                    mcp_pending=not resolved
+                                    if mcp_pending:
+                                        with mode_state['lock']: mode_state['uncertain']=True
+                                    activity.put({'role':'notice' if resolved else 'error',
+                                        'content':('Policy MCP decision/result received; no business success is inferred.' if resolved else
+                                                   'Policy MCP execution or cleanup is unresolved. No retry was attempted. Further execution is blocked.')})
+                                else: raise ValueError('Invalid Policy execution lifecycle event.')
                             capabilities['policy_manual_tool_selected']=manual is not None
                             capabilities['policy_discovery_metadata']=discovery
                             capabilities['policy_discovery_status']=discovery_status
                             capabilities['policy_approval_handler']=lambda proposal,resolve: approvals.put((proposal,resolve))
+                            capabilities['policy_execution_activity']=policy_execution_activity
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)

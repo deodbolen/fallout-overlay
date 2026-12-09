@@ -2,7 +2,7 @@
 from yes_man_execution_mode import STANDARD, POLICY, validate_mode
 from yes_man_request import RequestContext
 
-POLICY_UNAVAILABLE = 'Policy Mode is experimental and read-only. Tool execution is unavailable.'
+POLICY_UNAVAILABLE = 'Policy Mode is experimental. MCP execution requires an explicit single-tool request.'
 
 
 def policy_reply(config, messages, *, context, **capabilities):
@@ -11,15 +11,17 @@ def policy_reply(config, messages, *, context, **capabilities):
         raise ValueError('A Policy-bound request context is required.')
     context.raise_if_cancelled()
     if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata','policy_discovery_status',
-                         'policy_approval_handler'}:
+                         'policy_approval_handler','policy_execution_activity'}:
         raise ValueError('Policy read-only chat does not support tool capabilities.')
     from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy, policy_discovery_task
     from yes_man_llm_policy_resolver import resolve_selected_roles
     from yes_man_request import RequestCancelled
     classification=classify_read_only_policy(messages,
         manual_tool_selected=capabilities.get('policy_manual_tool_selected',False))
+    from yes_man_policy_operation import explicit_policy_operation, run_single_policy_operation
+    operation=explicit_policy_operation(messages)
     discovery_task=policy_discovery_task(messages)
-    if discovery_task is not None:
+    if discovery_task is not None or operation is not None:
         progress=capabilities.get('policy_discovery_status')
         status=progress.get('status') if type(progress) is dict else 'unavailable'
         if status!='complete':
@@ -42,10 +44,17 @@ def policy_reply(config, messages, *, context, **capabilities):
                         'discovery_metadata':capabilities.get('policy_discovery_metadata'),
                         'approval_handler':capabilities.get('policy_approval_handler')}
                        if discovery_task is not None else {})
-    outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
+    if operation is not None:
+        outcome=run_single_policy_operation(messages,selected,context,operation,
+            capabilities.get('policy_discovery_metadata'),capabilities.get('policy_approval_handler'),
+            capabilities.get('policy_execution_activity'))
+    else:
+        outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
     context.raise_if_cancelled()
     if outcome['status']=='cancelled': raise RequestCancelled('Request cancelled.')
     if outcome['status']!='success':
+        if operation is not None:
+            raise ValueError(outcome.get('error','Single Policy MCP operation failed. No retry was attempted.'))
         if outcome.get('code')=='discovery_unavailable':
             raise ValueError('Advisory MCP discovery needs cached metadata. Discover tools in Settings first. No tool was executed.')
         if outcome.get('code')=='no_eligible_tools':

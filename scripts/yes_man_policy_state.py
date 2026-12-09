@@ -55,7 +55,8 @@ class PolicyRequestState:
     containers are rejected, and credentials must never be embedded in text.
     This object performs no model/tool work and is not an authorization grant.
     """
-    def __init__(self, policy_id, context, *, model_requests=6, discovery_requests=3, mcp_calls=8):
+    def __init__(self, policy_id, context, *, model_requests=6, discovery_requests=3, mcp_calls=8,
+                 execution_target=None):
         if (type(policy_id) is not str or _ID.fullmatch(policy_id) is None or
                 not isinstance(context,RequestContext) or context.execution_mode!=POLICY):
             raise ValueError('A stable policy identity and Policy request context are required.')
@@ -63,6 +64,8 @@ class PolicyRequestState:
         budgets={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
         if any(type(value) is not int or value<0 for value in budgets.values()):
             raise ValueError('Policy budgets must be nonnegative integers.')
+        if execution_target is not None and (type(execution_target) is not str or not execution_target or mcp_calls!=1):
+            raise ValueError('An explicit single-call target requires exactly one MCP reservation.')
         self._context=context
         self._lock=threading.RLock()
         self._policy_id=policy_id
@@ -70,6 +73,7 @@ class PolicyRequestState:
         self._remaining=budgets
         self._status='pending'
         self._stages=[]
+        self._execution_target=execution_target
 
     def _observe_cancellation(self):
         if self._context.is_cancelled() and self._status=='pending':
@@ -140,6 +144,15 @@ class PolicyRequestState:
                 raise ValueError('Policy tool proposal stage is stale, unreserved, or already used.')
             stage['model_invocation_claimed']=True
 
+    def claim_single_call_model(self, token, *, expected_snapshot, canonical_name):
+        with self._lock:
+            stage=self._pending(token)
+            if (expected_snapshot!=self.snapshot() or self._execution_target!=canonical_name or
+                    stage['role']!='tool_execution' or stage['costs']['model_requests']!=1 or
+                    stage['costs']['mcp_calls']!=1 or stage.get('model_invocation_claimed')):
+                raise ValueError('Explicit single-call model stage is stale, unreserved or already used.')
+            stage['model_invocation_claimed']=True
+
     def finish(self, *, expected_snapshot=None):
         with self._lock:
             self._active()
@@ -159,6 +172,7 @@ class PolicyRequestState:
         with self._lock:
             self._observe_cancellation()
             return deepcopy({'policy_id':self._policy_id,'request_id':self._request_id,
+                             'execution_target':self._execution_target,
                              'status':self._status,'remaining':self._remaining,
                              'current_stage':self._stages[-1]['id'] if self._stages else None,
                              'assigned_role':self._stages[-1]['role'] if self._stages else None,

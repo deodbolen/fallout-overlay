@@ -80,14 +80,32 @@ This is a source inspection, not a tested readiness claim.
 
 ## Internal coordinator integration
 
-### Single-call live execution remains gated
+### Explicit single-call live execution
 
-The current live Policy flow creates `PolicyRequestState(..., mcp_calls=0)`,
-uses a proposal-only handoff and stores no executable preparation. Its
+Read-only chat and advisory discovery still create a zero-MCP-budget state,
+use proposal-only handoffs and store no executable preparation. Their
 approval-only decisions are cancelled decision acknowledgements, not reusable
-execution credentials. The UI worker currently tracks unresolved MCP execution
-only for Standard's result bridge. Turning proposal approval into dispatch
-would bypass both budget and unresolved-operation ownership safeguards.
+execution credentials. They are never promoted into actual execution.
+
+The separate application-gated request form is:
+
+`Execute MCP tool <exact canonical function name>: <one requested operation>`
+
+Copy the exact canonical name from advisory discovery. There is no server/tool
+special case, fuzzy matching, inferred read-only status or automatic routing of
+ordinary requests into execution. For the first list_profiles operation, use
+the existing discovered canonical alias and describe listing your profiles.
+
+`yes_man_policy_operation.run_single_policy_operation()` binds that explicit
+target to the original Policy context/state, with six model requests, one
+discovery selection and one MCP call. Tool Discovery must select the exact
+target from current eligible cached metadata. The session verifies its original
+receipt while accepting the safe discovery summary in state; it then narrows
+the executable handoff to that one exact definition. The configured Tool
+Execution role proposes one call, claims its model stage once, validates the
+exact schema and obtains a stored executable preparation. No approval-only
+proposal or approval is reused. Always Ask/Always Allow and the single-use
+pre-dispatch guard are enforced by the existing coordinator at actual dispatch.
 
 `yes_man_mcp_terminal.policy_prepared_call()` is a worker-only prerequisite for
 an independently verified executable preparation. It reuses the existing
@@ -100,12 +118,22 @@ submission is conservatively uncertain_send. No retry is installed, and the
 callback closure retains the preparation owner/stage through late completion.
 Existing Standard calls do not use the private hook and retain their behavior.
 
-This prerequisite is deliberately not called by live Policy routing. Activation
-still requires one explicit application-owned operation intent, exactly one
-budgeted call, a verified executable preparation that cannot reuse any
-approval-only receipt, and UI unresolved-execution registration before dispatch.
-That guard must remain set after uncertain cancellation or delivery failure.
-The existing fixed read-only Reasoning/Personality request path is unchanged.
+The Policy UI now registers unresolved ownership before calling this bridge.
+Only a valid completed response or definite denial clears its pending flag.
+Errors, cancellation and uncertain delivery conservatively retain the existing
+mode/request lifecycle's unresolved flag; subsequent explicit execution is
+blocked until restart. Late completion never silently clears that guard.
+
+The stage and preparation owner remain retained during the asynchronous call.
+There is no loop, second submission or retry. Exact certainty/application-error
+metadata is preserved separately from any business-success claim. Successful
+or denied callbacks can continue through reasoning and Personality; uncertain
+or failed invocations terminate without model fallback. Reasoning receives a
+bounded/redacted untrusted rendering using the existing MCP display sanitizer,
+with truncation explicitly marked. Raw result data is never sent directly to
+Personality. Its prompt and consistency/fallback behavior are unchanged.
+
+This implementation has not been tested or exercised against a live server.
 
 ### Proposal approval without execution
 

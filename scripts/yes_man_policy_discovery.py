@@ -194,7 +194,7 @@ class PolicyDiscoverySession:
             self._lock.release()
 
     def handoff(self, state, discovery_result, current_discovery_metadata, *, mcp_calls=1,
-                proposal_only=False):
+                proposal_only=False, execution_target=None):
         """Reserve a future execution stage from one proven discovery receipt.
 
         Requires discover(..., state=state), followed by complete_stage() storing
@@ -222,9 +222,12 @@ class PolicyDiscoverySession:
             snapshot=state.snapshot()
             stage=snapshot['stages'][-1]
             if type(proposal_only) is not bool: raise ValueError
+            if execution_target is not None:
+                if (proposal_only or type(execution_target) is not str or mcp_calls!=1 or
+                        snapshot.get('execution_target')!=execution_target): raise ValueError
             expected_output=({'tool_mapping':deepcopy(receipt['result']['tool_mapping']),
                               'execution_authorized':False,'advisory_only':True}
-                             if proposal_only else receipt['result'])
+                             if proposal_only or execution_target is not None else receipt['result'])
             if (snapshot['status']!='pending' or snapshot['request_id']!=receipt['request_id'] or
                     snapshot['policy_id']!=self._policy['policy_id'] or stage['id']!=receipt['stage_id'] or
                     stage['status']!='completed' or stage['role']!='tool_discovery' or
@@ -239,10 +242,14 @@ class PolicyDiscoverySession:
                                            expected_policy_revision=self._policy['policy_revision'],
                                            expected_selection_revision=self._policy['selection_revision'])
             if current['policy_id']!=snapshot['policy_id']: raise ValueError
+            if execution_target is not None:
+                if execution_target not in selection['tool_mapping']: raise ValueError
+                selection=select_policy_tools(self._registry,[execution_target],limit=1)
             # Build all owned payloads before committing the single-use receipt.
             payload={'registry_snapshot':deepcopy(self._registry),**deepcopy(selection),
                      'execution_authorized':False}
             if proposal_only: payload['proposal_only']=True
+            if execution_target is not None: payload['execution_target']=execution_target
             context.raise_if_cancelled()
             receipt['consumed']=True
             plan=dispatch_next_stage(state,{'request_id':snapshot['request_id'],'stage_id':stage['id'],
@@ -291,7 +298,7 @@ class PolicyDiscoverySession:
             return deepcopy(selection)
 
     def _claim_execution_preparation(self, state, handoff, canonical_name, current_discovery_metadata,
-                                     *, _recheck=False):
+                                     *, _recheck=False, _inspect_only=False):
         """Single-use metadata claim only; NEVER an execution authorization."""
         context=self._context
         context.raise_if_cancelled()
@@ -313,6 +320,9 @@ class PolicyDiscoverySession:
                     raise ValueError
             elif canonical_name in issued['claims'] or len(issued['claims'])>=stage['costs']['mcp_calls']:
                 raise ValueError
+            if _inspect_only and (_recheck or stage['costs']['mcp_calls']!=1 or
+                    snapshot.get('execution_target')!=canonical_name or handoff.get('execution_target')!=canonical_name or
+                    set(handoff['tool_mapping'])!={canonical_name}): raise ValueError
             if canonical_name not in handoff['tool_mapping']: raise ValueError
             if build_policy_tool_registry(current_discovery_metadata)!=self._registry: raise ValueError
             selected=select_policy_tools(self._registry,list(handoff['tool_mapping']),limit=self._limit)
@@ -326,6 +336,6 @@ class PolicyDiscoverySession:
                 raise ValueError
             definition=next(row for row in selected['definitions'] if row['function']['name']==canonical_name)
             context.raise_if_cancelled()
-            if not _recheck: issued['claims'].add(canonical_name)
+            if not _recheck and not _inspect_only: issued['claims'].add(canonical_name)
             return deepcopy({'definition':definition,'tool_mapping':{canonical_name:handoff['tool_mapping'][canonical_name]},
                              'request_id':snapshot['request_id'],'stage_id':stage_id})
