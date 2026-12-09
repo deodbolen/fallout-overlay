@@ -36,29 +36,52 @@ def explicit_policy_operation(messages):
 
 
 def natural_policy_operation(messages):
-    """Bounded phase-one list/show intent naming one enabled saved service.
+    """Bounded single-operation intent naming one enabled saved service.
 
     Exact saved server labels identify scope only, never a tool or permission.
-    General discussion and requests without this grammar remain read-only chat.
+    General discussion remains read-only chat. Action-shaped unsupported or
+    ambiguous requests ask for clarification rather than entering reasoning.
     Model output cannot establish intent, and compound/ambiguous requests reject.
     """
     latest=messages[-1]
     text=latest['content'].strip()
-    if not re.match(r'(?i)^(?:please\s+)?(?:show|list|display)\s+',text): return None
+    reads={'show','list','display','get','fetch','retrieve','read','inspect','check'}
+    writes={'create','add','update','edit','rename','delete','remove','set','enable','disable','start','stop'}
+    unsupported={'execute','run','deploy','install','uninstall','send','publish','upload','download',
+                 'move','copy','transfer','schedule','restart','reboot','reset','replace','modify'}
+    prefix=(r'(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+|'
+            r'i\s+(?:want|need)\s+you\s+to\s+)?(?:please\s+)?')
+    matched=re.match(prefix+r'(?P<verb>[a-z]+)\b\s+',text,re.IGNORECASE)
+    if matched is None: return None
+    verb=matched['verb'].casefold()
+    if verb not in reads|writes|unsupported: return None
+    if verb in unsupported:
+        raise ValueError('That action wording is not supported by single-operation MCP routing. Request one explicit operation for a saved service. No tool was executed.')
     import mcp_servers
     servers=[mcp_servers.validate_server(row) for row in mcp_servers.load()['servers']]
-    matches=[server for server in servers if server['enabled'] and
+    matches=[server for server in servers if
              re.search(r'(?<!\w)'+re.escape(server['name'])+r'(?!\w)',text,re.IGNORECASE)]
-    if not matches: return None
-    if (len(matches)!=1 or len(text)>256 or
+    if not matches:
+        if verb in writes or re.search(r'(?i)\b(?:mcp|tools?|my)\b',text):
+            raise ValueError('Name one enabled saved MCP service for the requested operation. No tool was executed.')
+        return None
+    if (len(matches)!=1 or not matches[0]['enabled'] or len(text)>1024 or
+            any(not char.isprintable() for char in text) or
+            re.search(r'[;|&]|[.!?]\s+\S',text) or
             re.search(r'(?i)\b(?:and|or|then|after|before|if|unless|without|not|never|instead|also)\b',text)):
-        raise ValueError('Request one clear MCP listing operation for one saved service. No tool was executed.')
-    # Phase one accepts a service followed by one resource noun, not embedded
-    # instructions, questions about commands, or a sequence of operations.
-    pattern=(r'(?:please\s+)?(?:show|list|display)\s+(?:me\s+)?(?:my\s+|the\s+)?'+
-             re.escape(matches[0]['name'])+r'\s+[\w-]+[.!?]?')
+        raise ValueError('Request one clear MCP operation for one enabled saved service, without compound or conditional actions. No tool was executed.')
+    # Values stay in the original task, not application-generated arguments.
+    # Discovery selects the tool; its schema and proposal determine arguments.
+    pattern=(prefix+re.escape(verb)+r'\s+(?:me\s+)?(?:(?:my|the|a|an)\s+)?'+
+             re.escape(matches[0]['name'])+r'\s+[\w][^\r\n]*')
     if re.fullmatch(pattern,text,re.IGNORECASE) is None:
-        raise ValueError('Use one listing request such as Show me my <service> <resource>. No tool was executed.')
+        raise ValueError('Use one operation followed by the saved service and resource, with any required named values. No tool was executed.')
+    tail=text[matched.end():]
+    # Conservative refusal of multiple imperative verbs, even without a
+    # conjunction. Ambiguous values are clarified, never automatically split.
+    actions=reads|writes|unsupported
+    if any(word.casefold() in actions for word in re.findall(r'\b[a-z]+\b',tail,re.IGNORECASE)):
+        raise ValueError('The request may contain more than one operation. Clarify one action and its values. No tool was executed.')
     return {'natural_language':True,'server_id':matches[0]['id'],'task':text}
 
 
