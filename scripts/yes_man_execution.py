@@ -1,6 +1,7 @@
 """Explicit isolated routing; Standard legacy engine and experimental read-only Policy."""
 from yes_man_execution_mode import STANDARD, POLICY, validate_mode
 from yes_man_request import RequestContext
+from yes_man_prompt_debugger import trace_reply
 
 POLICY_UNAVAILABLE = 'Policy Mode is experimental. MCP execution requires an explicit single-tool request.'
 
@@ -79,6 +80,7 @@ def policy_reply(config, messages, *, context, **capabilities):
     return outcome['text']
 
 
+@trace_reply
 def execute_request(config, messages, *, context, **capabilities):
     """Execute one bound request; propagate failures without fallback or replay.
 

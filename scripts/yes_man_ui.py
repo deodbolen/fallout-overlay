@@ -859,15 +859,18 @@ def run(nav):
     try:
         while True:
             _collect_yes_man_discovery(nav)
-            choice=nav.menu('YES MAN // PERSONAL ASSISTANT',['Chat','New conversation','Select LLM profile','Execution mode','Back'],
+            choice=nav.menu('YES MAN // PERSONAL ASSISTANT',['Chat','New conversation','Select LLM profile','Execution mode','Prompt Debugger','Back'],
                             detail=nav.message or 'Yes Man is ready. Configured MCP tools discover in the background.')
-            if choice is None or choice==4: return
+            if choice is None or choice==5: return
             if choice==1: nav.yes_man_messages=[]; nav.message='New conversation started.'
             elif choice==2: select_profile(nav)
             elif choice==3:
                 configure_execution_mode(nav)
                 if discovery is None or discovery['context'].is_cancelled():
                     discovery=_start_yes_man_discovery(nav)
+            elif choice==4:
+                from yes_man_prompt_debugger_ui import run as prompt_debugger
+                prompt_debugger(nav)
             else:
                 chat(nav)
                 return

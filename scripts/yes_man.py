@@ -8,6 +8,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 from urllib.error import HTTPError, URLError
 from ssh_manager import config_dir, atomic_json
 from yes_man_request import RequestContext
+from yes_man_prompt_debugger import open_llm, trace_reply, interaction
 from yes_man_tools import ToolRegistry, NamedToolChoiceError, ModelToolResponseError
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN, LEGACY_MCP_TOOL_ALIAS_PATTERN
 import yes_man_tool_settings
@@ -259,7 +260,8 @@ def request_mcp_model_continuation(config, conversation, context, on_complete):
     def work():
         try:
             request_context.raise_if_cancelled()
-            message=_completion(config_snapshot,history)
+            with interaction(request_context):
+                message=_completion(config_snapshot,history)
             request_context.raise_if_cancelled()
             if not isinstance(message,dict): raise ValueError
             finish('success',deepcopy(message))
@@ -853,7 +855,7 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     try:
         handlers=[NoRedirect()]
         if not config['verify_tls']: handlers.append(HTTPSHandler(context=ssl._create_unverified_context()))
-        with build_opener(*handlers).open(request,timeout=90) as response:
+        with open_llm(build_opener(*handlers),request,timeout=90) as response:
             raw=response.read(4*1024*1024+1)
         if len(raw)>4*1024*1024: raise ValueError('Server reply is too large.')
         data=json.loads(raw)
@@ -1024,6 +1026,7 @@ def _unavailable_tool_diagnostic(requested, definitions, mcp_snapshot, api_key):
         return ' Tool identity diagnostic unavailable; no request details displayed.'
 
 
+@trace_reply
 def reply(config,messages,context:RequestContext=None,*,discovered_by_server=None,
           mcp_response_handler=None,manual_mcp_call=None):
     """Generate a reply, checking optional cancellation between operations.

@@ -139,7 +139,7 @@ def diagnose(case='A',*,canonical_name=None,user_task=None,server_id=None):
             handlers.append(yes_man.HTTPSHandler(context=ssl._create_unverified_context()))
         phase='connection_failed'
         report['completion_status']='requested'
-        with yes_man.build_opener(*handlers).open(request,timeout=90) as response:
+        with yes_man.open_llm(yes_man.build_opener(*handlers),request,timeout=90) as response:
             if type(response.status) is not int: raise ValueError
             report['http_status']=response.status
             raw=response.read(4*1024*1024+1)

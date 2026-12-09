@@ -7,8 +7,10 @@ this module performs no resolution, model requests or tool execution.
 """
 from yes_man_execution_mode import POLICY
 from yes_man_request import RequestContext, RequestCancelled
+from yes_man_prompt_debugger import trace_role
 
 
+@trace_role
 def _invoke_policy_model(selected_policy, role, request, context):
     """Invoke one role on a future orchestrator's worker, with no replay/fallback.
 

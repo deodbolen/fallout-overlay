@@ -42,7 +42,7 @@ def diagnose(profile=DEFAULT_PROFILE):
         handlers=[yes_man.NoRedirect()]
         if not config['verify_tls']:
             handlers.append(yes_man.HTTPSHandler(context=ssl._create_unverified_context()))
-        with yes_man.build_opener(*handlers).open(request,timeout=90) as response:
+        with yes_man.open_llm(yes_man.build_opener(*handlers),request,timeout=90) as response:
             status=response.status
             if type(status) is not int: raise ValueError
             report['http_status']=status
