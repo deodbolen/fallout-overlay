@@ -763,7 +763,8 @@ def compose_tool_definitions(tool_definitions, mcp_snapshot=None):
         raise ValueError('Inconsistent request-local tool definitions or MCP snapshot.') from None
 
 
-def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,tool_choice=None):
+def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,tool_choice=None):
+    """Build the production request without I/O; also used by opt-in probes."""
     config=validate(config)
     target=endpoint(config)
     ollama=config['protocol']=='Ollama'
@@ -836,6 +837,14 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
         # exact advertised identity in either OpenAI-compatible API format.
         payload['tool_choice']=({'type':'function','name':tool_choice} if responses else
                                 {'type':'function','function':{'name':tool_choice}})
+    return config,target,payload
+
+
+def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,tool_choice=None):
+    config,target,payload=_completion_request(config,messages,tools,tool_definitions,
+                                             mcp_snapshot=mcp_snapshot,tool_choice=tool_choice)
+    ollama=config['protocol']=='Ollama'
+    responses=config['api_protocol']=='responses'
     headers={'Content-Type':'application/json','Accept':'application/json'}
     if config['api_key']: headers['Authorization']='Bearer '+config['api_key']
     request=Request(target,data=json.dumps(payload).encode(),headers=headers,method='POST')

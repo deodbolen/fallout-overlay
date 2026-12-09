@@ -1,17 +1,24 @@
 """Opt-in Tool Execution native-call probe; never executes a function.
 
-Invoke explicitly: python3 scripts/diagnose_yes_man_policy_tools.py
+Invoke explicitly: python3 scripts/diagnose_yes_man_policy_tools.py --case A
+Case B additionally requires --canonical-name. C/D require the callable's
+trusted discovery_metadata snapshot from the navigator; there is no persisted
+cache to load in the standalone process. They fail without sending a request
+when that snapshot is unavailable. D also requires the exact operation task.
 Uses the selected policy's verified Tool Execution connection, not Standard's
 active profile. One model request at most; no MCP registration or dispatch.
 Only fixed categories, counts, booleans and HTTP status leave this module.
 """
+import argparse
 import json
+import re
 import ssl
 from urllib.error import HTTPError, URLError
 
 import yes_man
 from yes_man_llm_policy_resolver import resolve_selected_roles
-from yes_man_responses import request_payload, response_message
+from yes_man_responses import response_message
+from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
 
 
 def _pairs(items):
@@ -30,7 +37,7 @@ def _json(value):
     return json.loads(value,object_pairs_hook=_pairs,parse_constant=_invalid_constant)
 
 
-def diagnose():
+def diagnose(case='A',*,canonical_name=None,discovery_metadata=None,user_task=None):
     """Return sanitized evidence from one native named-function request.
 
     Native Ollama named choice is unsupported by the existing adapter contract,
@@ -38,7 +45,8 @@ def diagnose():
     not claimed to interrupt blocking I/O; the transport's 90-second timeout
     and 4-MiB response bound are retained. No retries or protocol fallback.
     """
-    report={'protocol':None,'http_status':None,'error_category':None,
+    report={'case_id':case if case in ('A','B','C','D') else None,
+            'protocol':None,'http_status':None,'error_category':None,'output_token_count':None,
             'native_call_count':None,'function_name_match':None,
             'completion_status':'not_requested','provider_compatibility':'unverified'}
     def fail(category,compatibility='not_established'):
@@ -47,6 +55,7 @@ def diagnose():
         return report
     phase='configuration_unavailable'
     try:
+        if case not in ('A','B','C','D'): return fail('invalid_case')
         resolved=resolve_selected_roles()
         config=resolved['roles']['tool_execution']['connection']
         # Resolver already validates the exact saved record and API preference.
@@ -61,17 +70,40 @@ def diagnose():
             'parameters':{'type':'object','properties':{},'required':[],
                           'additionalProperties':False}}}
         messages=[{'role':'user','content':'Request the ping_test function once with an empty argument object.'}]
+        name='ping_test'
+        if case!='A':
+            if (type(canonical_name) is not str or
+                    re.fullmatch(MCP_TOOL_ALIAS_PATTERN,canonical_name) is None):
+                return fail('exact_canonical_name_required')
+            name=canonical_name
+            definition['function']['name']=name
+            messages=[{'role':'user','content':'Request the '+name+' function once with an empty argument object.'}]
+        if case in ('C','D'):
+            # Application-owned metadata only, never a guessed schema or an
+            # arbitrary CLI JSON file. Building the registry rechecks current
+            # saved server fingerprints, enabled tools and exact identities.
+            if type(discovery_metadata) is not dict or not discovery_metadata:
+                return fail('trusted_discovery_unavailable')
+            phase='trusted_definition_unavailable'
+            from yes_man_policy_tool_registry import build_policy_tool_registry, select_policy_tools
+            registry=build_policy_tool_registry(discovery_metadata)
+            matches=[tool for tool in registry['tools'] if tool['canonical_name']==name and
+                     tool['tool_name']=='dailyroll_list_profiles']
+            if len(matches)!=1: return fail('trusted_definition_unavailable')
+            definition=select_policy_tools(registry,[name],limit=1)['definitions'][0]
+        model_request={'messages':messages,'tool_definitions':[definition],'tool_choice':name}
+        if case=='D':
+            if type(user_task) is not str or not user_task.strip() or len(user_task)>16384:
+                return fail('exact_operation_task_required')
+            from yes_man_policy_mcp_execution import _tool_proposal_request
+            model_request=_tool_proposal_request([definition],user_task,target=name)
         responses=config['api_protocol']=='responses'
-        if responses:
-            payload=request_payload(config,messages,[definition])
-            payload['tool_choice']={'type':'function','name':'ping_test'}
-        else:
-            payload={'model':config['model'],'messages':messages,'stream':False,
-                     'tools':[definition],
-                     'tool_choice':{'type':'function','function':{'name':'ping_test'}}}
+        phase='request_construction_rejected'
+        config,target,payload=yes_man._completion_request(config,model_request['messages'],
+            tool_definitions=model_request['tool_definitions'],tool_choice=model_request['tool_choice'])
         headers={'Content-Type':'application/json','Accept':'application/json'}
         if config['api_key']: headers['Authorization']='Bearer '+config['api_key']
-        request=yes_man.Request(yes_man.endpoint(config),data=json.dumps(payload).encode('utf-8'),
+        request=yes_man.Request(target,data=json.dumps(payload).encode('utf-8'),
                                 headers=headers,method='POST')
         handlers=[yes_man.NoRedirect()]
         if not config['verify_tls']:
@@ -86,6 +118,10 @@ def diagnose():
         if len(raw)>4*1024*1024: return fail('response_size_limit')
         data=_json(raw)
         if type(data) is not dict: raise ValueError
+        usage=data.get('usage')
+        if type(usage) is dict:
+            tokens=usage.get('output_tokens' if responses else 'completion_tokens')
+            if type(tokens) is int and tokens>=0: report['output_token_count']=tokens
         if data.get('error'):
             report['completion_status']='rejected'
             return fail('provider_request_rejected')
@@ -135,11 +171,15 @@ def diagnose():
                     type(call.get('id')) is not str or not call['id'].strip()): raise ValueError
         function=call.get('function')
         if type(function) is not dict or type(function.get('name')) is not str: raise ValueError
-        report['function_name_match']=function['name']=='ping_test'
+        report['function_name_match']=function['name']==name
         arguments=function.get('arguments')
         if type(arguments) is not str: raise ValueError
         arguments=_json(arguments)
-        if type(arguments) is not dict or arguments!={}: raise ValueError
+        if type(arguments) is not dict: raise ValueError
+        if case in ('A','B') and arguments!={}: raise ValueError
+        if case in ('C','D'):
+            from yes_man_policy_mcp_schema import validate_policy_mcp_arguments
+            validate_policy_mcp_arguments(arguments,definition['function']['parameters'])
         if not report['function_name_match']: return fail('function_name_mismatch')
         report['provider_compatibility']='native_named_call_confirmed'
         return report
@@ -160,7 +200,12 @@ def diagnose():
 
 
 def main():
-    report=diagnose()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--case',choices=('A','B','C','D'),default='A')
+    parser.add_argument('--canonical-name',help='Exact canonical list_profiles identifier; never resolved approximately')
+    parser.add_argument('--task',help='Exact production operation task for case D (without Execute MCP tool prefix)')
+    options=parser.parse_args()
+    report=diagnose(options.case,canonical_name=options.canonical_name,user_task=options.task)
     print(json.dumps(report,ensure_ascii=True,allow_nan=False,indent=2))
     return 0 if report['provider_compatibility']=='native_named_call_confirmed' else 1
 
