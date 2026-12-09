@@ -10,13 +10,24 @@ def policy_reply(config, messages, *, context, **capabilities):
     if not isinstance(context,RequestContext) or context.execution_mode!=POLICY:
         raise ValueError('A Policy-bound request context is required.')
     context.raise_if_cancelled()
-    if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata'}:
+    if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata','policy_discovery_status'}:
         raise ValueError('Policy read-only chat does not support tool capabilities.')
     from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy, policy_discovery_task
     from yes_man_llm_policy_resolver import resolve_selected_roles
     from yes_man_request import RequestCancelled
     classification=classify_read_only_policy(messages,
         manual_tool_selected=capabilities.get('policy_manual_tool_selected',False))
+    discovery_task=policy_discovery_task(messages)
+    if discovery_task is not None:
+        progress=capabilities.get('policy_discovery_status')
+        status=progress.get('status') if type(progress) is dict else 'unavailable'
+        if status!='complete':
+            descriptions={'in_progress':'MCP metadata discovery is still in progress. Its catalog is not complete; submit a new request after it finishes.',
+                'failed':'MCP metadata discovery failed for one or more servers. Partial results are not treated as a complete catalog.',
+                'empty':'No enabled MCP servers were found for metadata discovery.',
+                'cancelled':'MCP metadata discovery was cancelled. Reopen Yes Man to start a new scan.',
+                'unavailable':'MCP metadata discovery completion is unavailable. Reopen Yes Man to start a scan.'}
+            raise ValueError(descriptions.get(status,descriptions['unavailable'])+' No tool was executed.')
     try:
         resolved=resolve_selected_roles()
         selected={key:resolved[key] for key in
@@ -26,7 +37,6 @@ def policy_reply(config, messages, *, context, **capabilities):
         context.raise_if_cancelled()
         raise ValueError('Selected Policy or its verified model connections are unavailable. Configure LLM Policies.') from None
     context.raise_if_cancelled()
-    discovery_task=policy_discovery_task(messages)
     discovery_options=({'advisory_discovery_task':discovery_task,
                         'discovery_metadata':capabilities.get('policy_discovery_metadata')}
                        if discovery_task is not None else {})
@@ -36,6 +46,8 @@ def policy_reply(config, messages, *, context, **capabilities):
     if outcome['status']!='success':
         if outcome.get('code')=='discovery_unavailable':
             raise ValueError('Advisory MCP discovery needs cached metadata. Discover tools in Settings first. No tool was executed.')
+        if outcome.get('code')=='no_eligible_tools':
+            raise ValueError('No currently eligible MCP tools are available in the trusted cache. Disabled, unpermitted or stale entries cannot be advertised. No tool was executed.')
         raise ValueError('Read-only Policy conversation could not be completed. No fallback or retry was attempted.')
     return outcome['text']
 

@@ -107,6 +107,9 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
                     len(advisory_discovery_task)>16384): raise ValueError
             if type(discovery_metadata) is not dict or not discovery_metadata:
                 return outcome('error',code='discovery_unavailable',error='No cached MCP discovery metadata is available.')
+            from yes_man_policy_tool_registry import build_policy_tool_registry
+            if not build_policy_tool_registry(discovery_metadata)['tools']:
+                return outcome('error',code='no_eligible_tools',error='No currently eligible tools are available in the trusted discovery cache.')
         if type(conversation) is not list or not conversation or len(conversation)>32: raise ValueError
         history=[]
         for message in conversation:

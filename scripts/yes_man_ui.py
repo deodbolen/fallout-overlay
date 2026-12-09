@@ -82,9 +82,6 @@ def configure_execution_mode(nav):
             return
     nav.message=('Saved mode preference: Standard. Runtime: Standard available.' if selected==execution_mode.STANDARD
                  else 'Saved mode preference: Policy (Experimental). '+POLICY_UNAVAILABLE)
-    if selected==execution_mode.POLICY:
-        discovery=getattr(nav,'yes_man_auto_discovery',None)
-        if discovery is not None: discovery['context'].cancel()
 
 
 def _policy_view_lines(policy, connections, width):
@@ -786,11 +783,8 @@ def _start_yes_man_discovery(nav):
     """Discover enabled saved servers off-thread, without granting permissions."""
     previous=getattr(nav,'yes_man_auto_discovery',None)
     if previous is not None: previous['context'].cancel()
-    try:
-        if execution_mode.resolve_mode(execution_mode_store.load())!=execution_mode.STANDARD: return None
-    except (OSError,ValueError): return None
     state={'context':RequestContext(),'events':queue.SimpleQueue(),'done':threading.Event(),
-           'total':0,'completed':0,'failed':0}
+           'total':0,'completed':0,'failed':0,'finished':False}
     nav.yes_man_auto_discovery=state
     def work():
         try:
@@ -814,10 +808,13 @@ def _start_yes_man_discovery(nav):
         except Exception:
             state['events'].put(('error',None))
         finally:
+            # FIFO completion is collected only after every cache update. The
+            # Event alone can race with the UI draining the result queue.
+            state['events'].put(('finished',None))
             state['done'].set()
     try: threading.Thread(target=work,daemon=True).start()
     except RuntimeError:
-        state['events'].put(('error',None)); state['done'].set()
+        state['events'].put(('error',None)); state['events'].put(('finished',None)); state['done'].set()
     return state
 
 
@@ -837,9 +834,23 @@ def _collect_yes_man_discovery(nav):
             state['completed']+=1
             if entry is not None: nav.yes_man_mcp_discovered[server_id]=entry
             else: state['failed']+=1
+        elif event=='finished':
+            state['finished']=True
         else:
             state['failed']+=1
     return state
+
+
+def _policy_discovery_status(nav):
+    """UI-collected completion evidence matching the captured cache snapshot."""
+    state=_collect_yes_man_discovery(nav)
+    if state is None: return {'status':'unavailable'}
+    if state['context'].is_cancelled(): status='cancelled'
+    elif not state.get('finished',False): status='in_progress'
+    elif state['failed'] or state['completed']<state['total']: status='failed'
+    elif not state['total']: status='empty'
+    else: status='complete'
+    return {'status':status,'total':state['total'],'completed':state['completed'],'failed':state['failed']}
 
 
 def run(nav):
@@ -1188,8 +1199,6 @@ def chat(nav):
     except (OSError,ValueError): nav.message=MODE_CONFIGURATION_ERROR; return
     if policy_chat:
         config={}
-        discovery=getattr(nav,'yes_man_auto_discovery',None)
-        if discovery is not None: discovery['context'].cancel()
     else:
         config=yes_man.settings()
         try: yes_man.validate(config)
@@ -1233,12 +1242,12 @@ def chat(nav):
                         if task is not None and not done.is_set() and not request_context.is_cancelled() else False)
             auto=_collect_yes_man_discovery(nav)
             if auto is not None and not auto['context'].is_cancelled():
-                progress=(id(auto),auto['total'],auto['completed'],auto['failed'],auto['done'].is_set())
+                progress=(id(auto),auto['total'],auto['completed'],auto['failed'],auto.get('finished',False))
                 if progress!=discovery_progress:
                     discovery_progress=progress
                     if auto['total'] or auto['failed']:
                         notice=('MCP discovery finished: '+str(max(0,auto['completed']-auto['failed']))+' server(s) ready; '+str(auto['failed'])+' unavailable.'
-                                if auto['done'].is_set() else 'Discovering MCP tools: '+str(auto['completed'])+'/'+str(auto['total'])+' server(s) checked.')
+                                if auto.get('finished',False) else 'Discovering MCP tools: '+str(auto['completed'])+'/'+str(auto['total'])+' server(s) checked.')
                         transcript.append({'role':'notice','content':notice}); offset=10**9
             while True:
                 try: event=activity.get_nowait()
@@ -1248,7 +1257,7 @@ def chat(nav):
                     if not event.get('_hidden'): offset=10**9
             discovery_status=''
             if auto is not None and not auto['context'].is_cancelled():
-                if not auto['done'].is_set(): discovery_status='   MCP discovering: '+str(auto['completed'])+'/'+str(auto['total'])
+                if not auto.get('finished',False): discovery_status='   MCP discovering: '+str(auto['completed'])+'/'+str(auto['total'])
                 elif auto['failed']: discovery_status='   MCP discovery: '+str(auto['failed'])+' server(s) unavailable.'
             thinking_context=(request_context if task is not None and not done.is_set() else None)
             shown_status=status
@@ -1338,12 +1347,14 @@ def chat(nav):
                 messages.append(pending)
                 transcript.append(deepcopy(pending))
                 snapshot=list(messages)
+                discovery_status_snapshot=(_policy_discovery_status(nav)
+                    if request_context.execution_mode==execution_mode.POLICY else None)
                 discovery_snapshot=deepcopy(getattr(nav,'yes_man_mcp_discovered',{}))
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
                          context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals,
-                         mode_state=mode_state,mode_token=mode_token):
+                         mode_state=mode_state,mode_token=mode_token,discovery_status=discovery_status_snapshot):
                     mcp_pending=False
                     try:
                         context.raise_if_cancelled()
@@ -1414,6 +1425,7 @@ def chat(nav):
                         if context.execution_mode==execution_mode.POLICY:
                             capabilities['policy_manual_tool_selected']=manual is not None
                             capabilities['policy_discovery_metadata']=discovery
+                            capabilities['policy_discovery_status']=discovery_status
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)
