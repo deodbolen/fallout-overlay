@@ -1142,7 +1142,8 @@ def terminal_mcp_approval(nav, proposal, context, done, *, transcript=None, fiel
                'Permission: Always Ask',
                'Arguments (credentials redacted; display only):',
                *[safe_text(line) for line in proposal['arguments'].splitlines()],'',
-               'Authorize this operation? This invocation only.',
+               ('Approve this proposal only? No tool will execute.' if proposal.get('_approval_only') is True
+                else 'Authorize this operation? This invocation only.'),
                '[N] DENY   [Y] ALLOW ONCE', 'ESC: Cancel   Enter: Deny   Default: DENY']
         offset=10**9; wrapped=[]; last_width=None
         cursor(False)
@@ -1237,7 +1238,9 @@ def chat(nav):
             try: proposal,resolve=approvals.get_nowait()
             except queue.Empty: pass
             else:
-                resolve(terminal_mcp_approval(nav,proposal,request_context,done,transcript=transcript,
+                approval_done=proposal.get('_approval_done') if isinstance(proposal,dict) else None
+                if not isinstance(approval_done,threading.Event): approval_done=done
+                resolve(terminal_mcp_approval(nav,proposal,request_context,approval_done,transcript=transcript,
                                              field=field,native=native,chat_offset=offset)
                         if task is not None and not done.is_set() and not request_context.is_cancelled() else False)
             auto=_collect_yes_man_discovery(nav)
@@ -1426,6 +1429,7 @@ def chat(nav):
                             capabilities['policy_manual_tool_selected']=manual is not None
                             capabilities['policy_discovery_metadata']=discovery
                             capabilities['policy_discovery_status']=discovery_status
+                            capabilities['policy_approval_handler']=lambda proposal,resolve: approvals.put((proposal,resolve))
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)

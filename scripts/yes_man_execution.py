@@ -10,7 +10,8 @@ def policy_reply(config, messages, *, context, **capabilities):
     if not isinstance(context,RequestContext) or context.execution_mode!=POLICY:
         raise ValueError('A Policy-bound request context is required.')
     context.raise_if_cancelled()
-    if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata','policy_discovery_status'}:
+    if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata','policy_discovery_status',
+                         'policy_approval_handler'}:
         raise ValueError('Policy read-only chat does not support tool capabilities.')
     from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy, policy_discovery_task
     from yes_man_llm_policy_resolver import resolve_selected_roles
@@ -38,7 +39,8 @@ def policy_reply(config, messages, *, context, **capabilities):
         raise ValueError('Selected Policy or its verified model connections are unavailable. Configure LLM Policies.') from None
     context.raise_if_cancelled()
     discovery_options=({'advisory_discovery_task':discovery_task,
-                        'discovery_metadata':capabilities.get('policy_discovery_metadata')}
+                        'discovery_metadata':capabilities.get('policy_discovery_metadata'),
+                        'approval_handler':capabilities.get('policy_approval_handler')}
                        if discovery_task is not None else {})
     outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
     context.raise_if_cancelled()

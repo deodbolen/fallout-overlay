@@ -59,7 +59,7 @@ def policy_discovery_task(conversation):
 
 
 def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools,
-                                  advisory_discovery_task=None, discovery_metadata=None):
+                                  advisory_discovery_task=None, discovery_metadata=None, approval_handler=None):
     """Run a trusted simple_chat or reasoning path in the caller's worker.
 
     path is exactly 'simple_chat' or 'reasoning'; both now produce a completed
@@ -160,16 +160,26 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             preceding_stage=discovery_plan['stage_id']
             if discovered['tool_mapping']:
                 from yes_man_policy_mcp_execution import PolicyMcpExecutionPreparation
+                from yes_man_mcp_terminal import policy_proposal_approval
                 handoff=session.handoff(state,discovered,discovery_metadata,proposal_only=True)
-                proposal=PolicyMcpExecutionPreparation(session,state,context).propose(
-                    handoff,advisory_discovery_task,discovery_metadata)
+                # Retain this exact owner and leave the stage pending throughout
+                # the worker-only approval wait. The UI loop continues reading.
+                owner=PolicyMcpExecutionPreparation(session,state,context)
+                proposal=owner.propose(handoff,advisory_discovery_task,discovery_metadata)
+                decision=policy_proposal_approval(owner,proposal,lambda:discovery_metadata,context,
+                                                  on_approval=approval_handler)
                 context.raise_if_cancelled()
+                if decision.get('status')=='cancelled':
+                    context.cancel(); raise RequestCancelled('Request cancelled.')
+                if decision.get('status') not in ('approved','denied','unavailable'): raise ValueError
+                if decision.get('execution_certainty')!='definitely_not_sent': raise ValueError
                 preceding_stage=handoff['stage']['stage_id']
                 # No dispatchable preparation, arguments or schema is retained
                 # in conversation state. No approval/coordinator is invoked.
                 state.complete_stage(preceding_stage,{'proposal_only':True,
                     'tool_mapping':deepcopy(proposal['tool_mapping']),
-                    'schema_validated':True,'execution_authorized':False,'execution_enabled':False})
+                    'schema_validated':True,'execution_authorized':False,'execution_enabled':False,
+                    'approval_status':decision['status'],'execution_certainty':'definitely_not_sent'})
             plan=continuation.reserve({'request_id':snapshot['request_id'],
                 'stage_id':preceding_stage,'decision':'need_reasoning'})
             result=continuation.invoke(plan['stage_id'],history)

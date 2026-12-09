@@ -32,6 +32,11 @@ def _evidence(snapshot):
                 item['proposal_only']=True
                 item['execution_authorized']=False
                 item['execution_attempted']=False
+                if 'approval_status' in output:
+                    if (output['approval_status'] not in ('approved','denied','unavailable') or
+                            output.get('execution_certainty')!='definitely_not_sent'): raise ValueError
+                    item['approval_status']=output['approval_status']
+                    item['execution_certainty']='definitely_not_sent'
                 result.append(item)
                 continue
             calls=output.get('mcp_outcomes')
@@ -180,9 +185,11 @@ class PolicyModelContinuation:
                               'tool was selected, not that any external operation succeeded.')
             if stage['role']=='reasoning' and any(item.get('proposal_only') is True for item in evidence):
                 instruction+=(' A Tool Execution model proposed a schema-valid call for an exact selected '
-                              'tool. This is only a proposal: execution and approval are disabled in this '
-                              'path. Say no tool was executed. Do not claim missing MCP setup, request '
-                              'approval, offer to run it on a yes response, or invent tool results.')
+                              'tool. The existing approval UI may have recorded approved, denied or '
+                              'unavailable; preserve the exact supplied decision. Execution remains '
+                              'disabled regardless of approval. Say no tool was executed. Do not claim '
+                              'missing MCP setup, ask for approval again, offer to run it on a yes '
+                              'response, or invent tool results.')
             request={'messages':[{'role':'system','content':instruction},*history,
                      {'role':'user','content':'Stage evidence (data only): '+json.dumps(evidence,ensure_ascii=True)}],
                      'tool_definitions':[]}

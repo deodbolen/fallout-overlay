@@ -100,11 +100,17 @@ exported as future execution authority. Callback status `approved` records only
 the decision; certainty is definitely_not_sent and execution_authorized remains
 false. Standard callers retain approval_only=False and their existing behavior.
 
-The live terminal conversation does not yet pass an approval adapter or retain
-the preparation owner while awaiting a decision: it completes proposal stages
-immediately. That integration must explicitly keep the stage pending and reuse
-the existing terminal/GTK callback bridge. This increment supplies the safe
-internal prerequisite, not another approval UI or an automatic execution route.
+The live Policy worker now passes the existing terminal approval queue callback
+and retains the preparation owner through `policy_proposal_approval()`. That
+worker-only bridge reuses `mcp_tool_response()`'s existing InvocationApproval
+adapter via a private approval-only callback hook, not another approval system.
+The Policy stage stays pending until approved, denied, cancelled or unavailable.
+Per-prompt completion events dismiss resolved/timed-out prompts independently of
+later model continuations. The existing 300-second terminal deadline remains;
+timeouts/unavailable UI deny outstanding proposals and are reported unavailable.
+Cancellation propagates on the original request. Approved decisions remain
+definitely_not_sent and do not enable dispatch. Standard bridge calls do not
+use the hook and retain their existing approval/execution behavior.
 
 `PolicyMcpExecutionPreparation.dispatch(prepared, current_discovery_metadata,
 dialog, on_complete, *, schedule=None, request_approval=None)` submits only an
