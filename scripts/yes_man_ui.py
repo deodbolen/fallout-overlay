@@ -1205,7 +1205,7 @@ def _inspect_policy_original(nav,transcript):
     labels=[str(index+1)+'. '+safe_text(message['content']).replace('\n',' ')[:100]
             for index,message in enumerate(responses)]
     selected=nav.menu('YES MAN // SELECT RESPONSE',labels+['Back'],
-                      detail='Select a response, then press O to inspect its original Reasoning answer.')
+                      detail='Select a response, then press Ctrl+O to inspect its original Reasoning answer.')
     if selected is None or selected==len(responses): return
     record=responses[selected]['_policy_result'].get('factual_answer')
     if type(record) is not dict or type(record.get('text')) is not str: return
@@ -1220,9 +1220,9 @@ def _inspect_policy_original(nav,transcript):
         offset=max(0,min(offset,max(0,len(lines)-visible)))
         nav.draw('YES MAN // '+('ORIGINAL REASONING ANSWER' if show_original else 'SELECTED RESPONSE'),
                  lines,offset,highlight=False,detail='Presentation is not execution evidence.',
-                 footer='O: Original   Up/Down: Scroll   Enter / Esc: Back')
+                 footer='Ctrl+O: Original   Up/Down: Scroll   Enter / Esc: Back')
         key=nav.menu_key()
-        if key in ('o','O'): show_original=True; width=None; offset=0
+        if key=='\x0f': show_original=True; width=None; offset=0
         elif key in ('\x1b','\x1d','\n','\r',curses.KEY_ENTER): return
         elif key in (curses.KEY_UP,'k'): offset-=1
         elif key in (curses.KEY_DOWN,'j'): offset+=1
@@ -1254,7 +1254,7 @@ def chat(nav):
     activity=queue.SimpleQueue()
     normal_status='Enter: Send   Tab / Ctrl+T: + Tool   ↑↓: Scroll   Esc: Back'
     if policy_chat:
-        normal_status='Policy: chat or one MCP operation. O (empty input): Select response / original. Esc: Back'
+        normal_status='Policy: chat or one MCP operation. Ctrl+O: Select response / original. Esc: Back'
     status=normal_status
     selected_tool=None; tool_label=None; tool_focus=False
     previous_mouse=None
@@ -1332,7 +1332,10 @@ def chat(nav):
             try: key=read_key(nav.screen,100)
             except curses.error: continue
             if key in ('\x1b','\x1d'): return
-            if policy_chat and key=='O' and not field.value and task is None:
+            if policy_chat and key=='\x0f':
+                if task is not None:
+                    status='Wait for the current request before inspecting an original response.'
+                    continue
                 cursor(False); nav.screen.timeout(-1)
                 try:
                     if native: portrait(False)

@@ -24,12 +24,17 @@ to UI text. The integration now forwards that existing record to the display
 transcript through a Policy-only presentation receiver. It is not inserted into
 model history or passed to Standard Mode.
 
-In Policy chat, with an empty input and no running request:
+In Policy chat, with no running request (any input draft is preserved):
 
-1. Press uppercase **O** to open the response selector.
+1. Press **Ctrl+O** to open the response selector.
 2. Select a retained Policy response with the existing navigator menu.
-3. Press **O** on that response to inspect its original Reasoning answer.
+3. Press **Ctrl+O** on that response to inspect its original Reasoning answer.
 4. Scroll with arrows/Page Up/Page Down; Enter or Esc returns to chat.
+
+Plain lowercase/uppercase O remain ordinary input. Ctrl+O is consumed without
+inserting text; during a running request it displays a wait notice. The existing
+navigator Ctrl+O actions outside Yes Man are unchanged. Its menu key reader
+passes this control byte through, so it does not conflict with the viewer.
 
 The viewer uses existing navigator menu/draw and wrapping widgets. It reads the
 retained factual record, never reconstructs an original from rewritten text.
