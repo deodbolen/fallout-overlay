@@ -8,7 +8,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 from urllib.error import HTTPError, URLError
 from ssh_manager import config_dir, atomic_json
 from yes_man_request import RequestContext
-from yes_man_tools import ToolRegistry
+from yes_man_tools import ToolRegistry, NamedToolChoiceError
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN, LEGACY_MCP_TOOL_ALIAS_PATTERN
 import yes_man_tool_settings
 import yes_man_profile_store as profile_store
@@ -763,7 +763,7 @@ def compose_tool_definitions(tool_definitions, mcp_snapshot=None):
         raise ValueError('Inconsistent request-local tool definitions or MCP snapshot.') from None
 
 
-def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None):
+def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,tool_choice=None):
     config=validate(config)
     target=endpoint(config)
     ollama=config['protocol']=='Ollama'
@@ -816,9 +816,26 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
     if mcp_snapshot is not None:
         composed=compose_tool_definitions(payload.get('tools',[]),mcp_snapshot)
         if composed['definitions']: payload['tools']=composed['definitions']
+    if tool_choice is not None:
+        # Optional application-owned exact name; omission preserves legacy
+        # request bytes/behavior. Never accept arbitrary provider choice JSON.
+        try:
+            if type(tool_choice) is not str or not tool_choice or tool_choice!=tool_choice.strip(): raise ValueError
+            advertised=[item['function']['name'] for item in payload.get('tools',[]) if item.get('type')=='function']
+            if advertised.count(tool_choice)!=1 or len(advertised)!=len(set(advertised)): raise ValueError
+        except (ValueError,TypeError,KeyError,AttributeError):
+            raise NamedToolChoiceError('named_tool_choice_invalid') from None
+        # Native /api/chat documents tools but no named tool_choice contract.
+        # Do not guess support or switch endpoints silently.
+        if ollama: raise NamedToolChoiceError('named_tool_choice_unsupported')
     if responses:
         from yes_man_responses import request_payload
         payload=request_payload(config,outbound_messages,payload.get('tools',[]))
+    if tool_choice is not None:
+        # Native API envelopes differ; definitions and choice use the same
+        # exact advertised identity in either OpenAI-compatible API format.
+        payload['tool_choice']=({'type':'function','name':tool_choice} if responses else
+                                {'type':'function','function':{'name':tool_choice}})
     headers={'Content-Type':'application/json','Accept':'application/json'}
     if config['api_key']: headers['Authorization']='Bearer '+config['api_key']
     request=Request(target,data=json.dumps(payload).encode(),headers=headers,method='POST')
@@ -837,6 +854,11 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
         if not isinstance(message,dict): raise ValueError('Invalid server reply.')
         return message
     except HTTPError as error:
+        if tool_choice is not None and error.code in (400,404,405,415,422,501):
+            # This identifies rejection of the named-choice request, not proof
+            # that tool_choice alone caused it. Never echo a reflected body.
+            error.close()
+            raise NamedToolChoiceError('named_tool_choice_request_rejected') from None
         if error.code==504:
             # A received HTTP status is not our local socket timeout. Do not
             # echo a gateway body, which may contain reflected request content.

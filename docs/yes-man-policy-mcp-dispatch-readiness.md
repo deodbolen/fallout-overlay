@@ -96,6 +96,21 @@ special case, fuzzy matching, inferred read-only status or automatic routing of
 ordinary requests into execution. For the first list_profiles operation, use
 the existing discovered canonical alias and describe listing your profiles.
 
+Explicit single-call Tool Execution proposals now set application-owned
+`tool_choice` to the exact selected function name. The adapter and outbound
+builder require exactly one matching advertised definition. Omitted choice
+leaves Standard requests, ordinary Policy chat and advisory discovery unchanged.
+Chat Completions uses `{"type":"function","function":{"name":"..."}}`;
+Responses uses `{"type":"function","name":"..."}` as documented in the
+[Chat Completions contract](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+and [Responses contract](https://developers.openai.com/api/reference/resources/responses/methods/create).
+The [native Ollama chat contract](https://docs.ollama.com/api/chat) does not
+document named tool choice; this explicit mode rejects it before a model request
+rather than silently using auto or switching endpoints. Backend HTTP rejection
+of a named-choice request receives a fixed compatibility category, without
+echoing response bodies or implying tool_choice was necessarily the only cause.
+No tool call is synthesized from prose and no failed request is retried.
+
 `yes_man_policy_operation.run_single_policy_operation()` binds that explicit
 target to the original Policy context/state, with six model requests, one
 discovery selection and one MCP call. Tool Discovery must select the exact

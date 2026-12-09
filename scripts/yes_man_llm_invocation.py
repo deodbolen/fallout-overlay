@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 
 from yes_man_request import RequestContext, RequestCancelled
+from yes_man_tools import NamedToolChoiceError
 
 
 def _json_snapshot(value):
@@ -25,7 +26,8 @@ def invoke_role_model(resolved_connection, request, context=None):
 
     resolved_connection is one roles entry from resolve_selected_roles(), with
     its internally validated `connection` settings. request is
-    {"messages": [...], "tool_definitions": [...]} (definitions optional).
+    {"messages": [...], "tool_definitions": [...], "tool_choice": exact_name}
+    (definitions/choice optional). Named choice must match one advertised tool.
     Tools are advertised data only; this function never dispatches them.
 
     Return {status: 'success', text: str, tool_calls: list, message: dict} or
@@ -51,7 +53,7 @@ def invoke_role_model(resolved_connection, request, context=None):
         request_context.raise_if_cancelled()
         if type(resolved_connection) is not dict or type(resolved_connection.get('connection')) is not dict:
             raise ValueError
-        if type(request) is not dict or not {'messages'}<=request.keys() or set(request)-{'messages','tool_definitions'}:
+        if type(request) is not dict or not {'messages'}<=request.keys() or set(request)-{'messages','tool_definitions','tool_choice'}:
             raise ValueError
         snapshot=_json_snapshot(request)
         messages=snapshot['messages']
@@ -71,6 +73,12 @@ def invoke_role_model(resolved_connection, request, context=None):
             parameters=function.get('parameters')
             if type(parameters) is not dict or parameters.get('type')!='object': raise ValueError
             names.add(name)
+        choice_options={}
+        if 'tool_choice' in snapshot:
+            choice=snapshot['tool_choice']
+            if type(choice) is not str or choice not in names:
+                raise NamedToolChoiceError('named_tool_choice_invalid')
+            choice_options['tool_choice']=choice
         import yes_man
         supplied=resolved_connection['connection']
         if any(key not in supplied or type(supplied[key]) is not (bool if key=='verify_tls' else str)
@@ -80,7 +88,7 @@ def invoke_role_model(resolved_connection, request, context=None):
         if config['protocol']=='Ollama' and config['api_protocol']=='responses': raise ValueError
         request_context.raise_if_cancelled()
         reason='model_request_failed'
-        response=yes_man._completion(config,messages,tool_definitions=definitions)
+        response=yes_man._completion(config,messages,tool_definitions=definitions,**choice_options)
         request_context.raise_if_cancelled()
         reason='invalid_model_response'
         message=_json_snapshot(response)
@@ -101,6 +109,10 @@ def invoke_role_model(resolved_connection, request, context=None):
         return {'status':'success','text':text or '', 'tool_calls':deepcopy(calls),'message':message}
     except RequestCancelled:
         raise
+    except NamedToolChoiceError as error:
+        request_context.raise_if_cancelled()
+        return {'status':'error','text':'','tool_calls':[],'reason':error.reason,
+                'error':'Named structured tool-choice request is invalid, unsupported, or rejected. No MCP tool was executed.'}
     except Exception:
         request_context.raise_if_cancelled()
         return {'status':'error','text':'','tool_calls':[],

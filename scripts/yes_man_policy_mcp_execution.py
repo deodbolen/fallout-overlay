@@ -142,11 +142,17 @@ class PolicyMcpExecutionPreparation:
                 'identities or missing argument values. Do not claim execution, approval, results '
                 'or read-only safety. This stage only proposes; execution requires independent application authorization.'},
                 {'role':'user','content':user_task}], 'tool_definitions':selection['definitions']}
+            if _single_execution:
+                # Application-owned exact target, not a model routing suggestion.
+                request['tool_choice']=target
             mark('tool_proposal','proposal_model_request_failed')
             result=_invoke_policy_model(self._session._policy,'tool_execution',request,context)
             context.raise_if_cancelled()
             if result.get('status')!='success':
-                if result.get('reason')=='malformed_tool_call_envelope':
+                if result.get('reason') in ('named_tool_choice_invalid','named_tool_choice_unsupported',
+                                             'named_tool_choice_request_rejected'):
+                    mark('tool_proposal',result['reason'])
+                elif result.get('reason')=='malformed_tool_call_envelope':
                     mark('tool_proposal','proposal_malformed_tool_call_envelope')
                 elif result.get('reason')=='invalid_model_response':
                     mark('tool_proposal','proposal_invalid_model_response')

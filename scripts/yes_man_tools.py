@@ -2,6 +2,14 @@
 from copy import deepcopy
 
 
+class NamedToolChoiceError(ValueError):
+    """Fixed compatibility category; never retain backend text or credentials."""
+    def __init__(self, reason):
+        allowed={'named_tool_choice_invalid','named_tool_choice_unsupported','named_tool_choice_request_rejected'}
+        self.reason=reason if reason in allowed else 'named_tool_choice_invalid'
+        super().__init__('Named structured tool choice is invalid, unsupported, or rejected. No retry was attempted.')
+
+
 class ToolRegistry:
     """Keep ordered function-tool definitions and their argument handlers.
 

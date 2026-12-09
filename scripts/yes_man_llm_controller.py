@@ -15,7 +15,8 @@ def invoke_policy_role(selected_policy, role, request, context):
     revision from resolve_selected_roles(). Additional fields (including roles)
     are ignored; caller-provided connections never determine the destination.
     role is 'default' or an existing schema role. request uses the adapter's
-    {messages, tool_definitions?} contract. context must be a RequestContext.
+    {messages, tool_definitions?, tool_choice?} contract. Named choice is allowed
+    only for the Tool Execution role. context must be a RequestContext.
 
     Revalidate all snapshot guards and the exact selected immutable policy ID
     before choosing its role. Explicit assignments override the policy default;
@@ -40,6 +41,8 @@ def invoke_policy_role(selected_policy, role, request, context):
             return failure('Role invocation must run in a background worker.')
         if type(role) is not str or role not in ('default',*ROLES):
             return failure('Unsupported model role.')
+        if type(request) is dict and 'tool_choice' in request and role!='tool_execution':
+            return failure('Named tool choice is reserved for explicit Tool Execution proposals.')
         fields=('policy_id','policy_revision','selection_revision','revision')
         if type(selected_policy) is not dict or any(key not in selected_policy for key in fields):
             return failure('A selected policy snapshot is required.')
