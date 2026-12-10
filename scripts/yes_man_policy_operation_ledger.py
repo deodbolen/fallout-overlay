@@ -88,6 +88,7 @@ class _OperationLedger:
             'execution_target':None,'tool_mapping':None,'discovery_ref':None,'schema_ref':None,
             'stage_id':None,'preparation_id':None,'invocation_id':None,
             'reservation_ref':None,'submitted':False,'completion_state':None,
+            'continuation_reservation':None,
             'execution_certainty':None,'response_kind':None,'application_error':None,'application_status':None,
             'outcome_ref':None,'evidence_ref':None,'evidence_state':'not_available',
             'dependencies':dependencies,'dependency_validation':'unvalidated' if dependencies else 'not_required',
@@ -104,7 +105,7 @@ class _OperationLedger:
         stages=snapshot['stages']
         by_id={stage['id']:stage for stage in stages}
         if transition=='reserve':
-            if previous!='planned' or set(details)!={'stage_id'}: raise ValueError
+            if previous not in ('planned','workflow_reserved') or set(details)!={'stage_id'}: raise ValueError
             # One existing stage reservation, one operation owner, no new cost.
             stage=by_id.get(details['stage_id'])
             if (stage is None or stage['id']!=snapshot['current_stage'] or stage['status']!='pending' or
@@ -196,10 +197,20 @@ class _OperationLedger:
                 application_error=error,application_status=app,outcome_ref=reference,
                 evidence_ref=evidence_ref,evidence_state=evidence_state,outcome_unresolved=certainty=='uncertain_send')
         elif transition in ('skip','not_attempted'):
-            if previous not in ('planned','reserved','bound','prepared') or set(details)!={'reason'}: raise ValueError
+            if previous not in ('planned','workflow_reserved','reserved','bound','prepared') or set(details)!={'reason'}: raise ValueError
             if details['reason'] not in _REASONS: raise ValueError
             record.update(state='skipped' if transition=='skip' else 'not_attempted',reason=details['reason'])
         else: raise ValueError
+        return self._append(record)
+
+    def reserve_continuation(self,operation_id,costs):
+        """Called only under the state's atomic continuation/budget guard."""
+        index=self._latest.get(operation_id)
+        if index is None: raise ValueError
+        record=deepcopy(self._events[index])
+        if record['state']!='planned' or record['continuation_reservation'] is not None: raise ValueError
+        record.update(revision=record['revision']+1,state='workflow_reserved',
+            continuation_reservation={'reservation_id':uuid4().hex,'costs':dict(costs)})
         return self._append(record)
 
     def terminate(self,reason):

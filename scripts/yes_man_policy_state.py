@@ -2,11 +2,12 @@
 from copy import deepcopy
 import json
 import threading
+import time
 from uuid import uuid4
 
 from yes_man_execution_mode import POLICY
 from yes_man_llm_policy import ROLES, _ID
-from yes_man_request import RequestContext
+from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_operation_ledger import _OperationLedger
 
 
@@ -80,6 +81,60 @@ class PolicyRequestState:
         self._execution_target=execution_target
         self._single_operation_discovery=single_operation_discovery
         self._operations=_OperationLedger(self._request_id)
+        self._continuation_contract=None
+
+    @classmethod
+    def for_bounded_continuation(cls,policy_id,context,*,workflow_timeout_seconds):
+        """Opt-in future-path state only; never used by live conversation code.
+
+        Executable MCP stages remain disabled for this preparatory contract.
+        The original single-operation constructors and budgets are unchanged.
+        """
+        from yes_man_policy_continuation_gate import SEQUENTIAL_LIMITS, deadline_at
+        deadline=deadline_at(time.monotonic(),workflow_timeout_seconds)
+        state=cls(policy_id,context,model_requests=SEQUENTIAL_LIMITS['model_requests'],
+                  discovery_requests=SEQUENTIAL_LIMITS['discovery_requests'],mcp_calls=SEQUENTIAL_LIMITS['mcp_calls'])
+        state._continuation_contract={'limits':deepcopy(SEQUENTIAL_LIMITS),
+            'deadline_monotonic':deadline,'terminal_decision':None}
+        return state
+
+    def reserve_continuation(self,operation_id,*,context,expected_snapshot):
+        """Application-owned decision plus atomic, nonrefundable reservation.
+
+        None proposes completion. A continue result burns one MCP allowance,
+        one discovery and three model credits, recorded on the existing ledger.
+        It is not a dispatch permit. No stage, model or tool is started here.
+        """
+        from yes_man_policy_continuation_gate import decide_continuation, OPERATION_COST
+        with self._lock:
+            if context is not self._context:
+                return {'decision':'stop_invalid','reason':'request_owner_mismatch'}
+            current=self.snapshot()
+            if context.is_cancelled():
+                return {'decision':'stop_cancelled','reason':'request_cancelled'}
+            if expected_snapshot!=current:
+                return {'decision':'stop_invalid','reason':'stale_request_snapshot'}
+            decision=decide_continuation(current,operation_id,now=time.monotonic())
+            if decision['decision']=='continue':
+                try:
+                    self._active(new_work=True)
+                    record=self._operations.reserve_continuation(operation_id,OPERATION_COST)
+                except RequestCancelled:
+                    return {'decision':'stop_cancelled','reason':'request_cancelled'}
+                except Exception:
+                    if time.monotonic()>=self._continuation_contract['deadline_monotonic']:
+                        decision={'decision':'stop_deadline_expired','reason':'workflow_deadline_expired'}
+                        self._continuation_contract['terminal_decision']=deepcopy(decision)
+                        return decision
+                    return {'decision':'stop_invalid','reason':'reservation_rejected'}
+                # Ledger append can reject before this point. Once appended,
+                # all costs are burned under the same lock, with no refund API.
+                for key,cost in OPERATION_COST.items(): self._remaining[key]-=cost
+                return dict(decision,request_id=self._request_id,operation_id=operation_id,
+                            reservation=deepcopy(record['continuation_reservation']))
+            if self._continuation_contract is not None and decision['decision']!='stop_invalid':
+                self._continuation_contract['terminal_decision']=deepcopy(decision)
+            return decision
 
     def create_operation(self, *, expected_snapshot, dependencies=None, operation_id=None):
         """Append a planned identity only; no reservation, scheduling or authority.
@@ -89,7 +144,7 @@ class PolicyRequestState:
         The original context and full owned snapshot guard every ledger write.
         """
         with self._lock:
-            self._active()
+            self._active(new_work=True)
             try:
                 if expected_snapshot!=self.snapshot(): raise ValueError
                 return self._operations.create(dependencies,operation_id)
@@ -107,7 +162,7 @@ class PolicyRequestState:
         Dependencies stay unvalidated and block submission in this increment.
         """
         with self._lock:
-            self._active()
+            self._active(new_work=transition not in ('complete','skip','not_attempted'))
             try:
                 current=self.snapshot()
                 if expected_snapshot!=current: raise ValueError
@@ -146,10 +201,15 @@ class PolicyRequestState:
                 self._stages[-1]['status']='cancelled'
             self._operations.terminate('user_cancelled')
 
-    def _active(self):
+    def _active(self,*,new_work=False):
         self._observe_cancellation()
         self._context.raise_if_cancelled()
         if self._status!='pending': raise ValueError('Policy request is terminal.')
+        if new_work and self._continuation_contract is not None:
+            if time.monotonic()>=self._continuation_contract['deadline_monotonic']:
+                raise ValueError('Policy workflow deadline expired. No new work is permitted.')
+            if self._continuation_contract['terminal_decision'] is not None:
+                raise ValueError('Policy continuation has stopped. No new work is permitted.')
 
     def _pending(self, token):
         self._active()
@@ -159,9 +219,9 @@ class PolicyRequestState:
         return self._stages[-1]
 
     def begin_stage(self, name, role, *, model_requests=0, discovery_requests=0, mcp_calls=0,
-                    expected_snapshot=None):
+                    expected_snapshot=None, operation_id=None):
         with self._lock:
-            self._active()
+            self._active(new_work=True)
             if expected_snapshot is not None and expected_snapshot!=self.snapshot():
                 raise ValueError('Policy stage plan is stale.')
             if (type(name) is not str or not name.strip() or len(name)>128 or not name.isprintable() or
@@ -170,11 +230,35 @@ class PolicyRequestState:
             if any(stage['name']==name or stage['status']=='pending' for stage in self._stages):
                 raise ValueError('Policy stage is pending or cannot be replayed.')
             costs={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
-            if any(type(value) is not int or value<0 or value>self._remaining[key] for key,value in costs.items()):
+            allowance=self._remaining
+            prepaid=False
+            if self._continuation_contract is not None:
+                if expected_snapshot is None or mcp_calls!=0:
+                    raise ValueError('Sequential execution integration is unavailable; executable MCP stages remain disabled.')
+                if operation_id is not None:
+                    from yes_man_policy_continuation_gate import operation_heads
+                    record=next((row for row in operation_heads(self.snapshot()) if row['operation_id']==operation_id),None)
+                    if record is None or record['state']!='workflow_reserved':
+                        raise ValueError('A current operation reservation is required.')
+                    allowance=dict(record['continuation_reservation']['costs'])
+                    for prior in self._stages:
+                        if prior.get('operation_id')==operation_id:
+                            for key,cost in prior['costs'].items(): allowance[key]-=cost
+                    prepaid=True
+                elif role not in ('reasoning','personality') or discovery_requests!=0:
+                    raise ValueError('Tool stages require an operation reservation.')
+                if model_requests!=1 or discovery_requests!=int(role=='tool_discovery'):
+                    raise ValueError('Sequential model stages require their exact reserved costs.')
+            elif operation_id is not None:
+                raise ValueError('Operation stage credits require the opt-in continuation contract.')
+            if any(type(value) is not int or value<0 or value>allowance[key] for key,value in costs.items()):
                 raise ValueError('Policy stage exceeds its remaining execution budget.')
             token=uuid4().hex
-            for key,value in costs.items(): self._remaining[key]-=value
-            self._stages.append({'id':token,'name':name,'role':role,'status':'pending','costs':costs})
+            if not prepaid:
+                for key,value in costs.items(): self._remaining[key]-=value
+            stage={'id':token,'name':name,'role':role,'status':'pending','costs':costs}
+            if operation_id is not None: stage['operation_id']=operation_id
+            self._stages.append(stage)
             return token
 
     def complete_stage(self, token, output):
@@ -187,6 +271,7 @@ class PolicyRequestState:
     def claim_model_stage(self, token, *, expected_snapshot):
         """Burn one already-budgeted reasoning/final model invocation, no I/O."""
         with self._lock:
+            self._active(new_work=True)
             stage=self._pending(token)
             if expected_snapshot!=self.snapshot(): raise ValueError('Policy model stage is stale.')
             if (stage['role'] not in ('reasoning','personality') or stage['costs']['model_requests']!=1 or
@@ -203,6 +288,7 @@ class PolicyRequestState:
     def claim_tool_proposal_stage(self, token, *, expected_snapshot):
         """Burn one model-only proposal stage; zero tool execution capacity."""
         with self._lock:
+            self._active(new_work=True)
             stage=self._pending(token)
             if (expected_snapshot!=self.snapshot() or stage['role']!='tool_execution' or
                     stage['costs']['model_requests']!=1 or stage['costs']['mcp_calls']!=0 or
@@ -212,6 +298,7 @@ class PolicyRequestState:
 
     def claim_single_call_model(self, token, *, expected_snapshot, canonical_name):
         with self._lock:
+            self._active(new_work=True)
             stage=self._pending(token)
             if (expected_snapshot!=self.snapshot() or self._execution_target!=canonical_name or
                     stage['role']!='tool_execution' or stage['costs']['model_requests']!=1 or
@@ -246,6 +333,7 @@ class PolicyRequestState:
                              'current_stage':self._stages[-1]['id'] if self._stages else None,
                              'assigned_role':self._stages[-1]['role'] if self._stages else None,
                              'operation_ledger':self._operations.snapshot(),
+                             'continuation_contract':self._continuation_contract,
                              'stages':self._stages})
 
     def uses_context(self, context):
