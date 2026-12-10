@@ -13,7 +13,7 @@ from yes_man_policy_discovery import PolicyDiscoverySession
 from yes_man_policy_mcp_execution import PolicyMcpExecutionPreparation
 from yes_man_policy_tool_registry import build_policy_tool_registry
 from yes_man_mcp_terminal import policy_prepared_call
-from yes_man_mcp_display import approval_display, _display_text
+from yes_man_policy_result_evidence import prepare_result_evidence
 
 
 def explicit_policy_operation(messages):
@@ -196,9 +196,11 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         if execution.get('status')=='cancelled': context.cancel(); raise RequestCancelled('Request cancelled.')
         if execution.get('status') not in ('success','denied'): raise ValueError
         mark('answer_continuation','result_summary_or_continuation_rejected')
+        safe['model_evidence']=prepare_result_evidence(execution)
         safe['summary']=('Invocation denied. No tool was executed.' if execution['status']=='denied' else
-            'Untrusted, bounded and redacted MCP response (not proof of business success): '+
-            _display_text(approval_display('MCP','result',execution['result'])['arguments'],3400))
+            'MCP response received. Redacted result evidence is '+safe['model_evidence']['completeness']+
+            '. Omitted or unavailable data is not an empty domain result. '
+            'A response is not proof of business success.')
         execution_stage=handoff['stage']['stage_id']
         state.complete_stage(execution_stage,{'mcp_outcomes':[safe]})
         plan=continuation.reserve({'request_id':initial['request_id'],'stage_id':execution_stage,'decision':'need_reasoning'})

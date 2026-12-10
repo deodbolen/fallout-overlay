@@ -9,6 +9,7 @@ from yes_man_policy_planner import plan_next_stage, dispatch_next_stage
 from yes_man_policy_invocation import _invoke_policy_model
 from yes_man_policy_personality import factual_answer_record, personality_request, checked_personality_output
 from yes_man_policy_diagnostics import trace_messages, model_role, trace_personality
+from yes_man_policy_result_evidence import checked_result_evidence
 
 
 def _text(value, limit):
@@ -63,11 +64,19 @@ def _evidence(snapshot):
                 if status=='success' and (certainty!='confirmed_response' or kind!='result'): raise ValueError
                 if app=='no_mcp_error_reported' and (error is not False or status!='success'): raise ValueError
                 if app=='reported_error' and error is not True and kind!='jsonrpc_error': raise ValueError
-                # Only a trusted application summary is forwarded; raw MCP
-                # content and a transport response are never promoted to facts.
-                item['mcp_outcomes'].append({'status':status,'execution_certainty':certainty,
+                # Redacted result evidence is independently bounded and atomic;
+                # neither completeness nor a response proves domain success.
+                prepared={'status':status,'execution_certainty':certainty,
                     'response_kind':kind,'application_status':app,'application_error':error,
-                    'summary':_text(call.get('summary',''),4096)})
+                    'summary':_text(call.get('summary',''),4096)}
+                if 'model_evidence' in call:
+                    prepared['model_evidence']=checked_result_evidence(call['model_evidence'])
+                    if (status=='denied' and prepared['model_evidence']['reason']!='invocation_denied'):
+                        raise ValueError
+                    if status=='success' and prepared['model_evidence']['reason'] in (
+                            'invocation_denied','invocation_not_completed'):
+                        raise ValueError
+                item['mcp_outcomes'].append(prepared)
         elif stage['role']=='tool_discovery':
             mapping=output.get('tool_mapping')
             if type(mapping) is not dict: raise ValueError
