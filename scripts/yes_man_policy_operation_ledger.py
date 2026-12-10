@@ -1,0 +1,219 @@
+"""Bounded append-only operation bookkeeping; no scheduling or execution.
+
+Owned exclusively by PolicyRequestState's lock. References to private receipts,
+schemas and preparations are correlation, never proof of authorization. Bodies,
+argument values, schemas, results and connection settings are not stored here.
+"""
+from copy import deepcopy
+import json
+import re
+from uuid import uuid4
+
+MAX_OPERATIONS=16
+MAX_DEPENDENCIES=16
+MAX_POINTER_CHARS=512
+MAX_POINTER_SEGMENTS=32
+MAX_EVENTS=128
+MAX_LEDGER_BYTES=256*1024
+_TERMINAL={'completed','denied','failed','cancelled','uncertain','skipped','not_attempted'}
+_REASONS={'user_cancelled','request_failed','dependency_unavailable','dependency_rejected',
+          'budget_exhausted','out_of_scope','unsupported_operation','not_required','request_finished'}
+
+
+def _token(value):
+    if type(value) is not str or re.fullmatch(r'[0-9a-f]{32}',value) is None: raise ValueError
+    return value
+
+
+def _pointer(value):
+    # RFC 6901 pointer into the decoded redacted result_json document. No value
+    # is extracted here; no wildcard, append or executable path language exists.
+    if (type(value) is not str or len(value)>MAX_POINTER_CHARS or
+            any(not char.isprintable() for char in value)): raise ValueError
+    if value=='': return value
+    if not value.startswith('/') or len(value.split('/'))-1>MAX_POINTER_SEGMENTS: raise ValueError
+    for segment in value.split('/')[1:]:
+        if segment in ('*','**','-') or re.search(r'~(?![01])',segment): raise ValueError
+    return value
+
+
+class _OperationLedger:
+    def __init__(self,request_id):
+        self._request_id=request_id
+        self._events=[]
+        self._latest={}
+
+    def snapshot(self):
+        return deepcopy({'revision':len(self._events),'records':self._events})
+
+    def _append(self,record):
+        owned=deepcopy(record)
+        # Reserve space for cancellation/failure of every open head. Filling
+        # the ledger must never prevent observing the original cancellation.
+        heads={head['operation_id']:head for head in self._heads()}
+        heads[owned['operation_id']]=owned
+        terminal_reserve=[dict(head,revision=head['revision']+1,state='cancelled',
+                               reason='dependency_unavailable',outcome_unresolved=head['submitted'])
+                          for head in heads.values() if head['state'] not in _TERMINAL]
+        projected=self._events+[owned]+terminal_reserve
+        if len(projected)>MAX_EVENTS: raise ValueError
+        encoded=json.dumps({'revision':len(projected),'records':projected},
+                           ensure_ascii=True,allow_nan=False).encode('ascii')
+        if len(encoded)>MAX_LEDGER_BYTES: raise ValueError
+        self._events.append(owned)
+        self._latest[owned['operation_id']]=len(self._events)-1
+        return deepcopy(owned)
+
+    def _heads(self):
+        return [self._events[index] for index in self._latest.values()]
+
+    def create(self,dependencies=None,operation_id=None):
+        if len(self._latest)>=MAX_OPERATIONS: raise ValueError
+        identifier=operation_id if operation_id is not None else 'op_'+uuid4().hex
+        if type(identifier) is not str or re.fullmatch(r'op_[0-9a-f]{32}',identifier) is None: raise ValueError
+        if identifier in self._latest: raise ValueError
+        dependencies=[] if dependencies is None else deepcopy(dependencies)
+        if type(dependencies) is not list or len(dependencies)>MAX_DEPENDENCIES: raise ValueError
+        seen=set()
+        for dependency in dependencies:
+            if type(dependency) is not dict or set(dependency)!={'operation_id','result_json_pointer'}: raise ValueError
+            predecessor=dependency['operation_id']
+            if type(predecessor) is not str or predecessor not in self._latest: raise ValueError
+            pointer=_pointer(dependency['result_json_pointer'])
+            key=(predecessor,pointer)
+            if key in seen: raise ValueError
+            seen.add(key)
+        return self._append({'operation_id':identifier,'sequence':len(self._latest)+1,
+            'request_id':self._request_id,'revision':1,'state':'planned',
+            'execution_target':None,'tool_mapping':None,'discovery_ref':None,'schema_ref':None,
+            'stage_id':None,'preparation_id':None,'invocation_id':None,
+            'reservation_ref':None,'submitted':False,'completion_state':None,
+            'execution_certainty':None,'response_kind':None,'application_error':None,'application_status':None,
+            'outcome_ref':None,'evidence_ref':None,'evidence_state':'not_available',
+            'dependencies':dependencies,'dependency_validation':'unvalidated' if dependencies else 'not_required',
+            'reason':None,'outcome_unresolved':False})
+
+    def transition(self,snapshot,operation_id,transition,details):
+        if snapshot['request_id']!=self._request_id or type(operation_id) is not str: raise ValueError
+        index=self._latest.get(operation_id)
+        if index is None or type(details) is not dict: raise ValueError
+        record=deepcopy(self._events[index])
+        previous=record['state']
+        if previous in _TERMINAL: raise ValueError
+        record['revision']+=1
+        stages=snapshot['stages']
+        by_id={stage['id']:stage for stage in stages}
+        if transition=='reserve':
+            if previous!='planned' or set(details)!={'stage_id'}: raise ValueError
+            # One existing stage reservation, one operation owner, no new cost.
+            stage=by_id.get(details['stage_id'])
+            if (stage is None or stage['id']!=snapshot['current_stage'] or stage['status']!='pending' or
+                    stage['role']!='tool_execution' or stage['costs']['mcp_calls']!=1): raise ValueError
+            for other in self._heads():
+                if other['stage_id']==stage['id']: raise ValueError
+                if other['sequence']<record['sequence'] and other['state'] not in _TERMINAL: raise ValueError
+            record.update(state='reserved',stage_id=stage['id'],
+                          reservation_ref={'stage_id':stage['id'],'mcp_calls':1})
+        elif transition=='bind':
+            if previous!='reserved' or set(details)!={'canonical_name','discovery_stage_id','discovery_id','schema_ref'}:
+                raise ValueError
+            stage=by_id.get(record['stage_id'])
+            discovery=by_id.get(details['discovery_stage_id'])
+            if (stage is None or stage['id']!=snapshot['current_stage'] or stage['status']!='pending' or
+                    discovery is None or discovery['role']!='tool_discovery' or discovery['status']!='completed' or
+                    stages.index(discovery)>=stages.index(stage)): raise ValueError
+            name=details['canonical_name']
+            mapping=discovery.get('output',{}).get('tool_mapping')
+            if type(name) is not str or type(mapping) is not dict or name not in mapping: raise ValueError
+            from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
+            if re.fullmatch(MCP_TOOL_ALIAS_PATTERN,name) is None: raise ValueError
+            if snapshot.get('execution_target') is not None and snapshot['execution_target']!=name: raise ValueError
+            binding=mapping[name]
+            if type(binding) is not dict: raise ValueError
+            server=binding.get('server_id'); tool=binding.get('tool_name')
+            if (type(server) is not str or not server or len(server)>128 or not server.isprintable() or
+                    type(tool) is not str or not tool or len(tool)>256 or not tool.isprintable()): raise ValueError
+            receipt=_token(details['discovery_id'])
+            schema={'discovery_id':receipt,'canonical_name':name}
+            if details['schema_ref']!=schema: raise ValueError
+            # Receipt existence/schema provenance still belongs to the existing
+            # session handoff; this ledger can verify only its stage reference.
+            record.update(state='bound',execution_target=name,
+                tool_mapping={name:{'server_id':server,'tool_name':tool}},
+                discovery_ref={'stage_id':discovery['id'],'discovery_id':receipt},schema_ref=schema)
+        elif transition=='prepare':
+            if previous!='bound' or set(details)!={'preparation_id'}: raise ValueError
+            stage=by_id.get(record['stage_id'])
+            if (stage is None or stage['id']!=snapshot['current_stage'] or stage['status']!='pending' or
+                    stage.get('model_invocation_claimed') is not True): raise ValueError
+            preparation=_token(details['preparation_id'])
+            if any(other['preparation_id']==preparation for other in self._heads()): raise ValueError
+            record.update(state='prepared',preparation_id=preparation)
+        elif transition=='submit':
+            if previous!='prepared' or set(details)!={'invocation_id'}: raise ValueError
+            stage=by_id.get(record['stage_id'])
+            if (stage is None or stage['id']!=snapshot['current_stage'] or stage['status']!='pending' or
+                    record['dependency_validation']!='not_required'): raise ValueError
+            invocation=details['invocation_id']
+            if invocation is not None:
+                _token(invocation)
+                if any(other['invocation_id']==invocation for other in self._heads()): raise ValueError
+            record.update(state='submitted',submitted=True,invocation_id=invocation,outcome_unresolved=True)
+        elif transition=='complete':
+            if previous!='submitted' or set(details)!={'outcome_index'}: raise ValueError
+            stage=by_id.get(record['stage_id'])
+            position=details['outcome_index']
+            if stage is None or stage['status']!='completed' or type(position) is not int or position<0: raise ValueError
+            calls=stage.get('output',{}).get('mcp_outcomes')
+            if type(calls) is not list or position>=len(calls): raise ValueError
+            call=calls[position]
+            if (type(call) is not dict or call.get('request_id')!=self._request_id or
+                    call.get('stage_id')!=record['stage_id'] or call.get('preparation_id')!=record['preparation_id']):
+                raise ValueError
+            if record['invocation_id'] is not None and 'invocation_id' in call and call['invocation_id']!=record['invocation_id']:
+                raise ValueError
+            status=call.get('status'); certainty=call.get('execution_certainty'); kind=call.get('response_kind')
+            error=call.get('application_error'); app=call.get('application_status')
+            if status not in ('success','denied','error','cancelled'): raise ValueError
+            if certainty not in ('definitely_not_sent','confirmed_response','uncertain_send'): raise ValueError
+            if kind not in (None,'result','jsonrpc_error') or (certainty=='confirmed_response')!=(kind is not None): raise ValueError
+            if error is not None and (type(error) is not bool or kind!='result'): raise ValueError
+            if app not in ('reported_error','no_mcp_error_reported','unknown'): raise ValueError
+            if status=='denied' and certainty!='definitely_not_sent': raise ValueError
+            if status=='success' and (certainty!='confirmed_response' or kind!='result'): raise ValueError
+            if app=='no_mcp_error_reported' and (error is not False or status!='success'): raise ValueError
+            if app=='reported_error' and error is not True and kind!='jsonrpc_error': raise ValueError
+            terminal=('uncertain' if certainty=='uncertain_send' else
+                      {'success':'completed','denied':'denied','error':'failed','cancelled':'cancelled'}[status])
+            reference={'stage_id':record['stage_id'],'outcome_index':position}
+            evidence_ref=None; evidence_state='unavailable'
+            if 'model_evidence' in call:
+                from yes_man_policy_result_evidence import checked_result_evidence
+                evidence=checked_result_evidence(call['model_evidence'])
+                evidence_ref=dict(reference,field='model_evidence')
+                evidence_state=evidence['completeness']
+            record.update(state=terminal,completion_state=status,execution_certainty=certainty,response_kind=kind,
+                application_error=error,application_status=app,outcome_ref=reference,
+                evidence_ref=evidence_ref,evidence_state=evidence_state,outcome_unresolved=certainty=='uncertain_send')
+        elif transition in ('skip','not_attempted'):
+            if previous not in ('planned','reserved','bound','prepared') or set(details)!={'reason'}: raise ValueError
+            if details['reason'] not in _REASONS: raise ValueError
+            record.update(state='skipped' if transition=='skip' else 'not_attempted',reason=details['reason'])
+        else: raise ValueError
+        return self._append(record)
+
+    def terminate(self,reason):
+        """Observe original request termination, retaining known outcome fields.
+
+        No certainty is invented for a submitted operation without retained
+        outcome evidence. Such records explicitly remain unresolved.
+        """
+        for head in list(self._heads()):
+            if head['state'] in _TERMINAL: continue
+            record=deepcopy(head)
+            record.update(revision=head['revision']+1,state='cancelled' if reason=='user_cancelled' else 'failed',
+                          reason=reason,outcome_unresolved=head['submitted'])
+            self._append(record)
+
+    def all_terminal(self):
+        return all(record['state'] in _TERMINAL and not record['outcome_unresolved'] for record in self._heads())

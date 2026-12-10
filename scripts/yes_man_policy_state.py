@@ -7,6 +7,7 @@ from uuid import uuid4
 from yes_man_execution_mode import POLICY
 from yes_man_llm_policy import ROLES, _ID
 from yes_man_request import RequestContext
+from yes_man_policy_operation_ledger import _OperationLedger
 
 
 def _output_snapshot(output):
@@ -78,6 +79,41 @@ class PolicyRequestState:
         self._stages=[]
         self._execution_target=execution_target
         self._single_operation_discovery=single_operation_discovery
+        self._operations=_OperationLedger(self._request_id)
+
+    def create_operation(self, *, expected_snapshot, dependencies=None, operation_id=None):
+        """Append a planned identity only; no reservation, scheduling or authority.
+
+        dependencies are {operation_id, result_json_pointer} references to
+        preceding ledger operations. Values are not extracted or bound here.
+        The original context and full owned snapshot guard every ledger write.
+        """
+        with self._lock:
+            self._active()
+            try:
+                if expected_snapshot!=self.snapshot(): raise ValueError
+                return self._operations.create(dependencies,operation_id)
+            except Exception:
+                raise ValueError('Policy operation creation is invalid, duplicate, stale, or exceeds its state limit.') from None
+
+    def transition_operation(self, operation_id, transition, details, *, expected_snapshot):
+        """Append one deterministic bookkeeping transition; never call a tool.
+
+        reserve references an EXISTING single-call stage budget. bind references
+        its preceding discovery mapping/receipt/schema. prepare/submit correlate
+        private preparation/invocation IDs only. complete references a retained
+        stage outcome/evidence, without copying result bodies. skip/not_attempted
+        require fixed application reason categories. Completed heads are sealed.
+        Dependencies stay unvalidated and block submission in this increment.
+        """
+        with self._lock:
+            self._active()
+            try:
+                current=self.snapshot()
+                if expected_snapshot!=current: raise ValueError
+                return self._operations.transition(current,operation_id,transition,details)
+            except Exception:
+                raise ValueError('Policy operation transition is invalid, stale, terminal, or exceeds its state limit.') from None
 
     def bind_discovered_execution_target(self, canonical_name, *, expected_snapshot):
         """Bind once after a single completed discovery selection; no authority.
@@ -108,6 +144,7 @@ class PolicyRequestState:
             self._status='cancelled'
             if self._stages and self._stages[-1]['status']=='pending':
                 self._stages[-1]['status']='cancelled'
+            self._operations.terminate('user_cancelled')
 
     def _active(self):
         self._observe_cancellation()
@@ -161,6 +198,7 @@ class PolicyRequestState:
         with self._lock:
             self._pending(token)['status']='failed'
             self._status='failed'
+            self._operations.terminate('request_failed')
 
     def claim_tool_proposal_stage(self, token, *, expected_snapshot):
         """Burn one model-only proposal stage; zero tool execution capacity."""
@@ -188,6 +226,8 @@ class PolicyRequestState:
                 raise ValueError('Policy completion plan is stale.')
             if not self._stages or self._stages[-1]['status']!='completed':
                 raise ValueError('Policy request has no completed final stage.')
+            if not self._operations.all_terminal():
+                raise ValueError('Policy operations are pending or unresolved.')
             self._status='completed'
 
     def cancel(self):
@@ -205,6 +245,7 @@ class PolicyRequestState:
                              'status':self._status,'remaining':self._remaining,
                              'current_stage':self._stages[-1]['id'] if self._stages else None,
                              'assigned_role':self._stages[-1]['role'] if self._stages else None,
+                             'operation_ledger':self._operations.snapshot(),
                              'stages':self._stages})
 
     def uses_context(self, context):
