@@ -22,11 +22,13 @@ def policy_reply(config, messages, *, context, **capabilities):
     from yes_man_request import RequestCancelled
     classification=classify_read_only_policy(messages,
         manual_tool_selected=capabilities.get('policy_manual_tool_selected',False))
-    from yes_man_policy_operation import explicit_policy_operation, natural_policy_operation, run_single_policy_operation
-    operation=explicit_policy_operation(messages)
-    if operation is None: operation=natural_policy_operation(messages)
-    discovery_task=policy_discovery_task(messages)
-    if discovery_task is not None or operation is not None:
+    from yes_man_policy_operation import (explicit_policy_operation,natural_policy_operation,run_single_policy_operation,
+                                         explicit_policy_sequence,run_two_policy_operations)
+    sequence=explicit_policy_sequence(messages)
+    operation=None if sequence is not None else explicit_policy_operation(messages)
+    if sequence is None and operation is None: operation=natural_policy_operation(messages)
+    discovery_task=None if sequence is not None else policy_discovery_task(messages)
+    if discovery_task is not None or operation is not None or sequence is not None:
         progress=capabilities.get('policy_discovery_status')
         status=progress.get('status') if type(progress) is dict else 'unavailable'
         if status!='complete':
@@ -49,7 +51,11 @@ def policy_reply(config, messages, *, context, **capabilities):
                         'discovery_metadata':capabilities.get('policy_discovery_metadata'),
                         'approval_handler':capabilities.get('policy_approval_handler')}
                        if discovery_task is not None else {})
-    if operation is not None:
+    if sequence is not None:
+        outcome=run_two_policy_operations(messages,selected,context,sequence,
+            capabilities.get('policy_discovery_metadata'),capabilities.get('policy_approval_handler'),
+            capabilities.get('policy_execution_activity'),enabled=True)
+    elif operation is not None:
         outcome=run_single_policy_operation(messages,selected,context,operation,
             capabilities.get('policy_discovery_metadata'),capabilities.get('policy_approval_handler'),
             capabilities.get('policy_execution_activity'))
@@ -58,7 +64,7 @@ def policy_reply(config, messages, *, context, **capabilities):
     context.raise_if_cancelled()
     if outcome['status']=='cancelled': raise RequestCancelled('Request cancelled.')
     if outcome['status']!='success':
-        if operation is not None:
+        if operation is not None or sequence is not None:
             raise ValueError(outcome.get('error','Single Policy MCP operation failed. No retry was attempted.'))
         if outcome.get('code')=='discovery_unavailable':
             raise ValueError('Advisory MCP discovery needs cached metadata. Discover tools in Settings first. No tool was executed.')

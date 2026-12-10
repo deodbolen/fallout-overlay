@@ -84,18 +84,20 @@ class PolicyRequestState:
         self._continuation_contract=None
 
     @classmethod
-    def for_bounded_continuation(cls,policy_id,context,*,workflow_timeout_seconds):
-        """Opt-in future-path state only; never used by live conversation code.
+    def for_bounded_continuation(cls,policy_id,context,*,workflow_timeout_seconds,enable_execution=False):
+        """Bounded state; execution requires an explicit application opt-in.
 
-        Executable MCP stages remain disabled for this preparatory contract.
-        The original single-operation constructors and budgets are unchanged.
+        The default remains preparatory. The two-step entry point alone opts
+        into guarded executable stages; original single-operation budgets stay
+        unchanged. Reservations never replace authorization.
         """
         from yes_man_policy_continuation_gate import SEQUENTIAL_LIMITS, deadline_at
+        if type(enable_execution) is not bool: raise ValueError('Invalid sequential execution opt-in.')
         deadline=deadline_at(time.monotonic(),workflow_timeout_seconds)
         state=cls(policy_id,context,model_requests=SEQUENTIAL_LIMITS['model_requests'],
                   discovery_requests=SEQUENTIAL_LIMITS['discovery_requests'],mcp_calls=SEQUENTIAL_LIMITS['mcp_calls'])
         state._continuation_contract={'limits':deepcopy(SEQUENTIAL_LIMITS),
-            'deadline_monotonic':deadline,'terminal_decision':None}
+            'deadline_monotonic':deadline,'terminal_decision':None,'execution_enabled':enable_execution}
         return state
 
     def reserve_continuation(self,operation_id,*,context,expected_snapshot):
@@ -192,10 +194,16 @@ class PolicyRequestState:
             current=self.snapshot()
             if expected_snapshot!=current: return rejected('stale_request_snapshot')
             operation=next((row for row in operation_heads(current) if row['operation_id']==operation_id),None)
-            if (operation is None or operation['state']!='planned' or not operation['dependencies'] or
+            executable=(self._continuation_contract is not None and
+                        self._continuation_contract.get('execution_enabled') is True)
+            allowed=('planned','bound') if executable else ('planned',)
+            if (operation is None or operation['state'] not in allowed or not operation['dependencies'] or
                     operation['dependency_validation']!='unvalidated' or operation['dependency_check'] is not None):
                 return rejected('dependent_operation_invalid_or_already_checked')
-            if any(stage['status']=='pending' for stage in self._stages): return rejected('stage_pending')
+            pending=[stage for stage in self._stages if stage['status']=='pending']
+            if pending and not (executable and len(pending)==1 and operation['state']=='bound' and
+                    pending[0]['id']==operation['stage_id'] and pending[0].get('operation_id')==operation_id):
+                return rejected('stage_pending')
             check={'status':'rejected','reason':'trusted_selection_unavailable','proof':None}
             result=rejected(check['reason'])
             acquired=False
@@ -253,6 +261,35 @@ class PolicyRequestState:
                 raise ValueError('Policy discovery must select exactly one tool.')
             self._execution_target=canonical_name
 
+    def check_sequential_dispatch(self,stage_id,preparation_id,canonical_name,arguments,definition):
+        """Restrictive recheck only; the existing coordinator still authorizes."""
+        with self._lock:
+            if self._continuation_contract is None: return
+            self._active(new_work=True)
+            if self._continuation_contract.get('execution_enabled') is not True:
+                raise ValueError('Sequential dispatch is disabled.')
+            from yes_man_policy_continuation_gate import operation_heads
+            from yes_man_policy_dependencies import checked_dependency_receipt, _digest
+            snapshot=self.snapshot()
+            stage=self._pending(stage_id)
+            operation=next((row for row in operation_heads(snapshot)
+                            if row['operation_id']==stage.get('operation_id')),None)
+            if (operation is None or operation['state']!='submitted' or
+                    operation['stage_id']!=stage_id or operation['preparation_id']!=preparation_id or
+                    operation['execution_target']!=canonical_name or stage['costs']['mcp_calls']!=1 or
+                    operation['continuation_reservation'] is None):
+                raise ValueError('Sequential dispatch ownership is invalid.')
+            if operation['dependencies']:
+                if operation['dependency_validation']!='validated' or not checked_dependency_receipt(snapshot,operation):
+                    raise ValueError('Sequential dependencies are not validated.')
+                proof=operation['dependency_check']['proof']
+                if (proof['target']['canonical_name']!=canonical_name or
+                        proof['target']['definition_sha256']!=_digest(definition) or
+                        proof['arguments_sha256']!=_digest(arguments)):
+                    raise ValueError('Sequential preparation differs from validated dependencies.')
+            elif operation['sequence']!=1 or operation['dependency_validation']!='not_required':
+                raise ValueError('A later operation requires validated dependencies.')
+
     def _observe_cancellation(self):
         if self._context.is_cancelled() and self._status=='pending':
             self._status='cancelled'
@@ -292,12 +329,15 @@ class PolicyRequestState:
             allowance=self._remaining
             prepaid=False
             if self._continuation_contract is not None:
-                if expected_snapshot is None or mcp_calls!=0:
+                executable=self._continuation_contract.get('execution_enabled') is True
+                if expected_snapshot is None or (mcp_calls!=0 and not
+                        (executable and operation_id is not None and role=='tool_execution' and mcp_calls==1)):
                     raise ValueError('Sequential execution integration is unavailable; executable MCP stages remain disabled.')
                 if operation_id is not None:
                     from yes_man_policy_continuation_gate import operation_heads
                     record=next((row for row in operation_heads(self.snapshot()) if row['operation_id']==operation_id),None)
-                    if record is None or record['state']!='workflow_reserved':
+                    if record is None or not (record['state']=='workflow_reserved' or
+                            (executable and role=='reasoning' and record['state']=='completed')):
                         raise ValueError('A current operation reservation is required.')
                     allowance=dict(record['continuation_reservation']['costs'])
                     for prior in self._stages:
@@ -359,7 +399,7 @@ class PolicyRequestState:
         with self._lock:
             self._active(new_work=True)
             stage=self._pending(token)
-            if (expected_snapshot!=self.snapshot() or self._execution_target!=canonical_name or
+            if (expected_snapshot!=self.snapshot() or self.snapshot()['execution_target']!=canonical_name or
                     stage['role']!='tool_execution' or stage['costs']['model_requests']!=1 or
                     stage['costs']['mcp_calls']!=1 or stage.get('model_invocation_claimed')):
                 raise ValueError('Explicit single-call model stage is stale, unreserved or already used.')
@@ -385,8 +425,15 @@ class PolicyRequestState:
     def snapshot(self):
         with self._lock:
             self._observe_cancellation()
+            target=self._execution_target
+            if self._continuation_contract is not None and self._stages:
+                operation_id=self._stages[-1].get('operation_id')
+                if operation_id is not None:
+                    heads=self._operations._heads()
+                    operation=next((row for row in heads if row['operation_id']==operation_id),None)
+                    if operation is not None: target=operation['execution_target']
             return deepcopy({'policy_id':self._policy_id,'request_id':self._request_id,
-                             'execution_target':self._execution_target,
+                             'execution_target':target,
                              'single_operation_discovery':self._single_operation_discovery,
                              'status':self._status,'remaining':self._remaining,
                              'current_stage':self._stages[-1]['id'] if self._stages else None,

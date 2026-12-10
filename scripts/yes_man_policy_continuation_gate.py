@@ -85,9 +85,11 @@ def decide_continuation(snapshot,operation_id,*,now):
         if preceding and not dependencies:
             # A fresh ID alone cannot justify repeating a completed operation.
             return decision('stop_invalid','continuation_scope_unproven')
-        if dependencies and proposed['dependency_validation']!='validated':
+        preflight=(contract.get('execution_enabled') is True and dependencies and
+                   proposed['dependency_validation']=='unvalidated')
+        if dependencies and proposed['dependency_validation']!='validated' and not preflight:
             return decision('stop_evidence_unavailable','dependencies_not_validated')
-        if dependencies:
+        if dependencies and not preflight:
             from yes_man_policy_dependencies import checked_dependency_receipt
             if not checked_dependency_receipt(snapshot,proposed):
                 return decision('stop_evidence_unavailable','dependency_validation_provenance_invalid')
@@ -103,6 +105,8 @@ def decide_continuation(snapshot,operation_id,*,now):
         # spend the last model request under this preparatory contract.
         if remaining['model_requests']<OPERATION_COST['model_requests']+1:
             return decision('stop_budget_exhausted','final_response_budget_reserved')
-        return decision('continue','operation_reservation_permitted')
+        result=decision('continue','proposal_only_dependencies_pending' if preflight else 'operation_reservation_permitted')
+        result['execution_authorized']=False
+        return result
     except Exception:
         return decision('stop_invalid','invalid_continuation_snapshot')

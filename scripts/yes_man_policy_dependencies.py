@@ -112,7 +112,7 @@ def validate_dependencies(snapshot,operation_id,bindings,arguments,definition,co
     """
     try:
         dependent=next(row for row in operation_heads(snapshot) if row['operation_id']==operation_id)
-        if (dependent['request_id']!=snapshot['request_id'] or dependent['state']!='planned' or
+        if (dependent['request_id']!=snapshot['request_id'] or dependent['state'] not in ('planned','bound') or
                 dependent['dependency_validation']!='unvalidated' or dependent['dependency_check'] is not None):
             _reject('dependent_operation_invalid')
         dependencies=dependent['dependencies']
@@ -225,3 +225,57 @@ def checked_dependency_receipt(snapshot,operation):
         return True
     except Exception:
         return False
+
+
+def project_dependency_observations(snapshot,operation_id,bindings):
+    """Bounded proposal input only; actual proposed arguments still need validation."""
+    operation=next(row for row in operation_heads(snapshot) if row['operation_id']==operation_id)
+    if type(bindings) is not list or len(bindings)!=len(operation['dependencies']):
+        raise ValueError('Invalid dependency projection bindings.')
+    documents={}; embedded={}; output=[]; size=0; nodes=0; seen=set()
+    def bounded(value,depth=0):
+        nonlocal nodes
+        nodes+=1
+        if nodes>REDACTION_NODE_LIMIT or depth>REDACTION_DEPTH_LIMIT: raise ValueError('Dependency parsing limit.')
+        if type(value) is dict:
+            for item in value.values(): bounded(item,depth+1)
+        elif type(value) is list:
+            for item in value: bounded(item,depth+1)
+    for binding in bindings:
+        index=binding['dependency_index']
+        if type(index) is not int or not 0<=index<len(operation['dependencies']) or index in seen:
+            raise ValueError('Ambiguous dependency projection.')
+        seen.add(index)
+        _tokens(binding['argument_pointer'])
+        if binding['observation']!='returned_value': raise ValueError('Unsupported dependency observation.')
+        dependency=operation['dependencies'][index]
+        _dependency_reference(dependency)
+        source_id=dependency['operation_id']
+        if source_id not in documents:
+            _,evidence=_source(snapshot,operation,source_id)
+            size+=len(_encoded(evidence))
+            if size>SOURCE_EVIDENCE_LIMIT: raise ValueError('Dependency source budget.')
+            document=_parse(evidence['result_json']); bounded(document)
+            documents[source_id]=document
+        document=documents[source_id]
+        value=_field(document,dependency['result_json_pointer'])
+        if 'embedded_json_pointer' in dependency:
+            base=_tokens(dependency['result_json_pointer'])
+            if (len(base)!=3 or base[0]!='content' or base[2]!='text' or
+                    re.fullmatch(r'0|[1-9][0-9]*',base[1]) is None or
+                    document['content'][int(base[1])].get('type')!='text' or
+                    type(value) is not str or not value.lstrip().startswith(('{','['))):
+                raise ValueError('Unsupported embedded dependency document.')
+            key=(source_id,dependency['result_json_pointer'])
+            if key not in embedded:
+                size+=len(value.encode('utf-8'))
+                if size>SOURCE_EVIDENCE_LIMIT: raise ValueError('Dependency source budget.')
+                parsed=_parse(value)
+                if type(parsed) not in (dict,list): raise ValueError('Dependency document is not structured.')
+                bounded(parsed,len(base)+1); embedded[key]=parsed
+            value=_field(embedded[key],dependency['embedded_json_pointer'])
+        if _has_redaction(value): raise ValueError('Dependency is redacted.')
+        output.append({'argument_pointer':binding['argument_pointer'],'value':deepcopy(value),
+                       'observation':'returned_value','domain_success_verified':False})
+    if len(_encoded(output))>DEPENDENCY_PROJECTION_LIMIT: raise ValueError('Dependency projection budget.')
+    return output

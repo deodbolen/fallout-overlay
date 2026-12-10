@@ -31,7 +31,7 @@ def plan_next_stage(snapshot, outcome):
     """
     try:
         if type(snapshot) is not dict or snapshot['status']!='pending': raise ValueError
-        if type(outcome) is not dict or set(outcome)-{'request_id','stage_id','decision','mcp_calls'}:
+        if type(outcome) is not dict or set(outcome)-{'request_id','stage_id','decision','mcp_calls','operation_id'}:
             raise ValueError
         if outcome['request_id']!=snapshot['request_id']: raise ValueError
         stages=snapshot['stages']
@@ -41,6 +41,7 @@ def plan_next_stage(snapshot, outcome):
         decision=outcome['decision']
         if type(decision) is not str: raise ValueError
         previous=last['role'] if last else None
+        operation_id=outcome.get('operation_id')
         if decision=='explicit_operation':
             from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
             import re
@@ -73,9 +74,20 @@ def plan_next_stage(snapshot, outcome):
         costs={'model_requests':1,'discovery_requests':int(role=='tool_discovery'),
                'mcp_calls':calls}
         remaining=snapshot['remaining']
+        model_headroom=remaining['model_requests']
+        if operation_id is not None:
+            from yes_man_policy_continuation_gate import operation_heads
+            contract=snapshot.get('continuation_contract')
+            if type(contract) is not dict or contract.get('execution_enabled') is not True: raise ValueError
+            operation=next(row for row in operation_heads(snapshot) if row['operation_id']==operation_id)
+            remaining=dict(operation['continuation_reservation']['costs'])
+            for prior in stages:
+                if prior.get('operation_id')==operation_id:
+                    for key,cost in prior['costs'].items(): remaining[key]-=cost
+            model_headroom+=remaining['model_requests']
         if any(type(remaining[key]) is not int or remaining[key]<cost for key,cost in costs.items()):
             raise ValueError
-        if role!='personality' and remaining['model_requests']<2: raise ValueError
+        if role!='personality' and model_headroom<2: raise ValueError
         return {'status':'ready','stage':role+'_'+str(len(stages)+1),'role':role,'costs':costs}
     except Exception:
         raise ValueError('Policy transition is invalid, terminal, stale, or exceeds its budget.') from None
@@ -97,5 +109,6 @@ def dispatch_next_stage(state, outcome):
     if plan['status']=='completed':
         state.finish(expected_snapshot=snapshot)
         return dict(plan,request_id=snapshot['request_id'])
-    token=state.begin_stage(plan['stage'],plan['role'],**plan['costs'],expected_snapshot=snapshot)
+    options={'operation_id':outcome['operation_id']} if 'operation_id' in outcome else {}
+    token=state.begin_stage(plan['stage'],plan['role'],**plan['costs'],expected_snapshot=snapshot,**options)
     return dict(plan,stage_id=token,request_id=snapshot['request_id'])

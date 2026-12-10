@@ -194,7 +194,7 @@ class PolicyDiscoverySession:
             self._lock.release()
 
     def handoff(self, state, discovery_result, current_discovery_metadata, *, mcp_calls=1,
-                proposal_only=False, execution_target=None):
+                proposal_only=False, execution_target=None, operation_id=None):
         """Reserve a future execution stage from one proven discovery receipt.
 
         Requires discover(..., state=state), followed by complete_stage() storing
@@ -224,7 +224,14 @@ class PolicyDiscoverySession:
             if type(proposal_only) is not bool: raise ValueError
             if execution_target is not None:
                 if (proposal_only or type(execution_target) is not str or mcp_calls!=1 or
-                        snapshot.get('execution_target')!=execution_target): raise ValueError
+                        (operation_id is None and snapshot.get('execution_target')!=execution_target)): raise ValueError
+            if operation_id is not None:
+                from yes_man_policy_continuation_gate import operation_heads
+                contract=snapshot.get('continuation_contract')
+                operation=next(row for row in operation_heads(snapshot) if row['operation_id']==operation_id)
+                if (type(contract) is not dict or contract.get('execution_enabled') is not True or
+                        operation['state']!='workflow_reserved' or stage.get('operation_id')!=operation_id or
+                        proposal_only or execution_target is None or mcp_calls!=1): raise ValueError
             expected_output=({'tool_mapping':deepcopy(receipt['result']['tool_mapping']),
                               'execution_authorized':False,'advisory_only':True}
                              if proposal_only or execution_target is not None else receipt['result'])
@@ -250,11 +257,13 @@ class PolicyDiscoverySession:
                      'execution_authorized':False}
             if proposal_only: payload['proposal_only']=True
             if execution_target is not None: payload['execution_target']=execution_target
+            if operation_id is not None: payload['operation_id']=operation_id
             context.raise_if_cancelled()
             receipt['consumed']=True
             plan=dispatch_next_stage(state,{'request_id':snapshot['request_id'],'stage_id':stage['id'],
                 'decision':'propose_tool' if proposal_only else 'tools_selected',
-                'mcp_calls':0 if proposal_only else mcp_calls})
+                'mcp_calls':0 if proposal_only else mcp_calls,
+                **({'operation_id':operation_id} if operation_id is not None else {})})
             context.raise_if_cancelled()
             issued=dict(payload,stage=plan)
             self._execution_handoffs[plan['stage_id']]={'state':state,'payload':deepcopy(issued),
@@ -314,6 +323,8 @@ class PolicyDiscoverySession:
             stage=snapshot['stages'][-1]
             if (snapshot['status']!='pending' or snapshot['request_id']!=handoff['stage']['request_id'] or
                     stage['id']!=stage_id or stage['role']!='tool_execution' or stage['status']!='pending'):
+                raise ValueError
+            if handoff.get('operation_id') is not None and stage.get('operation_id')!=handoff['operation_id']:
                 raise ValueError
             if _recheck:
                 if canonical_name not in issued['claims'] or len(issued['claims'])>stage['costs']['mcp_calls']:

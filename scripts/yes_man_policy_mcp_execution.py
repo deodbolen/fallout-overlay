@@ -331,6 +331,8 @@ class PolicyMcpExecutionPreparation:
                     if any(claim[key]!=stored[key] for key in ('definition','tool_mapping','request_id','stage_id')):
                         raise ValueError
                     validate_policy_mcp_arguments(arguments,claim['definition']['function']['parameters'])
+                    self._state.check_sequential_dispatch(stored['stage_id'],stored['preparation_id'],
+                        canonical_name,arguments,claim['definition'])
                     context.raise_if_cancelled()
                     self._outcomes.append({'status':'guard_passed','execution_attempted':False})
                     return True
@@ -452,6 +454,8 @@ class PolicyMcpExecutionPreparation:
                 record['canonical_name'],current_discovery_metadata(),_recheck=True)
             if any(claim[key]!=stored[key] for key in ('definition','tool_mapping','request_id','stage_id')): raise ValueError
             validate_policy_mcp_arguments(stored['arguments'],claim['definition']['function']['parameters'])
+            self._state.check_sequential_dispatch(stored['stage_id'],stored['preparation_id'],
+                record['canonical_name'],stored['arguments'],claim['definition'])
             context.raise_if_cancelled()
         except Exception:
             schedule_failure({'status':'cancelled' if context.is_cancelled() else 'error',

@@ -212,6 +212,11 @@ class _OperationLedger:
             record.update(state=terminal,completion_state=status,execution_certainty=certainty,response_kind=kind,
                 application_error=error,application_status=app,outcome_ref=reference,
                 evidence_ref=evidence_ref,evidence_state=evidence_state,outcome_unresolved=certainty=='uncertain_send')
+            if record['invocation_id'] is None and call.get('invocation_id') is not None:
+                invocation=_token(call['invocation_id'])
+                if any(other['operation_id']!=operation_id and other['invocation_id']==invocation for other in self._heads()):
+                    raise ValueError
+                record['invocation_id']=invocation
         elif transition in ('skip','not_attempted'):
             if previous not in ('planned','workflow_reserved','reserved','bound','prepared') or set(details)!={'reason'}: raise ValueError
             if details['reason'] not in _REASONS: raise ValueError
@@ -234,7 +239,7 @@ class _OperationLedger:
         index=self._latest.get(operation_id)
         if index is None: raise ValueError
         record=deepcopy(self._events[index])
-        if (record['state']!='planned' or record['dependency_validation']!='unvalidated' or
+        if (record['state'] not in ('planned','bound') or record['dependency_validation']!='unvalidated' or
                 record['dependency_check'] is not None or not record['dependencies']): raise ValueError
         if type(check) is not dict or set(check)!={'status','reason','proof'}: raise ValueError
         if check['status'] not in ('validated','rejected'): raise ValueError

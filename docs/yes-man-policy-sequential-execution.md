@@ -1,0 +1,134 @@
+# Explicit two-operation Policy execution (II-E)
+
+Disabled by default. This path requires BOTH process opt-in and an explicit
+current-user two-step plan. Ordinary natural-language and canonical single-tool
+commands keep their existing route and limits. No autonomous plan generation,
+background workflow, parallel dispatch or automatic retry is installed.
+
+## Opt in
+
+For the standalone navigator, launch explicitly from the repository root:
+
+```sh
+YES_MAN_POLICY_SEQUENTIAL=1 python3 scripts/browser.py
+```
+
+An embedded navigator must inherit the same environment setting from its normal
+launcher; an existing process is unaffected. Select Policy Mode and wait for
+automatic metadata discovery to complete. Send a command with this structure:
+
+```text
+Execute MCP sequence: {"operations":[{"task":"Show me my Service items.","dependencies":[]},{"task":"Create a Service entry named Example.","dependencies":[{"source_operation":0,"result_json_pointer":"/content/0/text","embedded_json_pointer":"/items/0/id","argument_pointer":"/parentId"}]}],"timeout_seconds":600}
+```
+
+This is a shape example, not a universal tool schema. Replace Service with an
+actual enabled saved server label, tasks with intended operations, and pointers
+with known exact result/argument locations. For structured MCP data use a
+`result_json_pointer` such as `/structuredContent/items/0/id` and omit the
+embedded pointer. No service names, tool names, schemas or argument keys are
+hardcoded in execution code. The existing input-field length limit still applies.
+
+The plan must contain exactly two operations; the first has no dependencies,
+and the second has 1–16 dependencies referring only to operation index zero.
+Both tasks must satisfy the existing generic single-operation service grammar.
+Duplicate source references, overlapping argument destinations, invalid pointers
+and invalid task shapes reject before the first operation. Plans are strict JSON
+with no duplicate keys/non-finite numbers, at most 16,384 characters overall.
+Tasks are at most 1,024 characters. The current message must have user role;
+assistant output is never interpreted as an executable plan.
+
+## Integrated lifecycle
+
+`run_two_policy_operations(..., enabled=False)` is the worker entry point. It
+requires `enabled=True` and revalidates the explicit original command and process
+opt-in. The original RequestContext, selected policy revisions, cached discovery
+metadata, terminal approval handler and existing UI unresolved-operation callback
+remain owned by the request.
+
+For each operation:
+
+1. Create an immutable ledger identity and reserve bounded operation credits.
+2. Use the existing Tool Discovery role/session. Require one eligible canonical
+   selection from the saved service explicitly named in that step.
+3. Issue a fresh session receipt/handoff and operation-labelled execution stage.
+4. For step two, project bounded exact returned values from step one's retained
+   redacted evidence. Supply them as untrusted data with the original task.
+5. Use the existing Tool Execution model, production builder and named native
+   function choice. No textual function-call conversion is performed.
+6. Validate the actual proposed arguments through the existing schema/dependency
+   resolver. No values are injected, repaired or guessed by the application.
+7. Record preparation/submission and call the existing `policy_prepared_call()` /
+   `PolicyMcpExecutionPreparation.dispatch()` authorization coordinator.
+8. Recheck deadline, operation/stage/preparation ownership and dependency receipt
+   plus complete argument/definition digests before coordinator submission and
+   again in its existing pre-dispatch guard after authorization/initialization.
+9. Retain structured outcome evidence in the existing stage; complete its ledger
+   record, including available invocation ID, then run outcome Reasoning.
+
+Only after step two's outcome Reasoning does the existing Personality stage
+produce the final presentation. Personality receives the completed answer,
+not raw tool records. The original factual answer remains available through the
+existing UI mechanism. The Prompt Debugger requires no changes and groups these
+role requests under the same original interaction.
+
+### Proposal versus execution continuation
+
+II-C required dependency validation before any reservation, but target discovery
+and native proposal are needed to validate against the actual selected schema.
+For explicitly execution-enabled states only, the gate can therefore reserve
+**proposal-only** credits while dependencies are unvalidated. The decision
+explicitly says `execution_authorized=false`. Required source evidence must
+already be complete/confirmed and free of reported MCP error. Invalid/rejected
+dependencies cannot obtain this preflight allowance.
+
+Actual execution remains blocked until post-proposal dependency validation and
+dispatch-time receipt/digest checks succeed. Discovery/preparation and a ledger
+label still grant no permission. The preparatory `for_bounded_continuation()`
+default remains non-executable; only the explicit entry opts in.
+
+Every invocation obtains fresh authorization through the existing coordinator.
+Always Ask prompts separately per invocation; Always Allow and disabled-tool
+behavior are unchanged. Approval-only tokens are not reused. Old handoffs,
+preparations, stage reservations and completed operation targets cannot replay.
+
+## Limits and stopping
+
+- Two MCP attempts maximum; one native call per proposal; one pending operation.
+- Two discovery model requests; eight total model credits. The fixed path uses
+  seven inferences: two discovery, two proposal, two outcome Reasoning and one
+  Personality. No planning inference is added.
+- Operation credits are reserved once and consumed by existing stage records,
+  not debited twice. Unused credits are not refunded or retried.
+- Monotonic workflow timeout defaults to 600 seconds; explicit finite values
+  must be positive and at most 1800. Model I/O keeps its 90-second timeout;
+  existing MCP/approval deadlines remain. Expiry cannot interrupt blocked I/O.
+- Existing 32-KiB result/projection, 64-KiB source/aggregate evidence, redaction,
+  pointer and transport limits are unchanged. The proposal task plus dependency
+  data must also fit the existing 16,384-character proposal input bound.
+
+Denial, execution error, uncertainty, MCP-reported application error, unknown
+application status, unavailable required evidence, invalid dependency, deadline
+or budget failure stops subsequent execution. A confirmed response is not a
+business-success claim. The only supported dependency observation is returned
+value; persisted business effects are not generically verified.
+
+Failures return fixed phase/reason diagnostics, confirmed-response counts,
+retained safe outcomes and ledger references. They identify partial completion
+without manufacturing an overall successful answer. Earlier completed evidence
+is retained. Submitted/late uncertain operations retain the existing UI cleanup
+guard; neither an error nor a new operation ID clears it. If the coordinator has
+already made a request terminal, its ledger remains conservatively unresolved
+while the returned outcome retains any known certainty. No reconciliation,
+automatic rollback or replay is attempted. Do not blindly resubmit a partially
+completed modifying sequence.
+
+Large cumulative evidence can still exceed the unchanged aggregate limit and
+stop finalization after operations have completed. Exact paths and argument
+provenance must be supplied; arbitrary semantic dependencies and inferred plans
+are not supported. Disabling the environment setting on the next launch restores
+the default rejection of sequence commands; no saved settings are modified.
+
+No tests, checks, syntax validation, application launches, live approvals or MCP
+operations were performed during this implementation-only task. The new path
+requires independent Debian validation; existing single-operation regression
+behavior has not been exercised here.
