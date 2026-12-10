@@ -357,7 +357,8 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         if server['transport'] == 'stdio':
             transport.start()
         checkpoint()
-        transport.initialize(timeout=10)
+        initialized=transport.initialize(timeout=10)
+        evidence._negotiated(initialized.get('protocolVersion') if type(initialized) is dict else None)
         checkpoint()
         mark('execution_submission','pre_dispatch_revalidation_rejected')
         current = revalidate_tool_permission(model_tool_name, mapping)
@@ -384,7 +385,8 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
             evidence._response(remote_error=True)
             raise
         except McpResponseTimeout as error:
-            evidence._response({'isError':error.application_error},remote_error=error.remote_error)
+            evidence._response({'isError':error.application_error},remote_error=error.remote_error,
+                               result_available=False)
             raise
         from yes_man_mcp_response_diagnostics import result_boundary
         result_boundary('runtime_result',result)

@@ -12,6 +12,7 @@ def retained_outcome(outcome):
     fields=('status','execution_certainty','response_kind','application_error','application_status',
             'request_id','stage_id','preparation_id')
     record={key:outcome[key] for key in fields}
+    if 'mcp_status' in outcome: record['mcp_status']=deepcopy(outcome['mcp_status'])
     _outcome_fields(record,record['request_id'],record['stage_id'],record['preparation_id'])
     if 'invocation_id' in outcome: record['invocation_id']=outcome['invocation_id']
     record['model_evidence']=prepare_result_evidence(outcome)
@@ -30,7 +31,7 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
         row={'sequence':sequence,'operation_id':None,'state':'not_attempted',
              'submitted':False,'execution_certainty':None,'application_status':None,
              'application_error':None,'outcome_ref':None,'evidence_completeness':'unavailable',
-             'unresolved_execution':False,'business_success_verified':False}
+             'unresolved_execution':False,'business_success_verified':False,'mcp_status':None}
         if operation is not None:
             row.update(operation_id=operation['operation_id'],submitted=operation['submitted'],
                        unresolved_execution=operation['outcome_unresolved'])
@@ -45,6 +46,7 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
                     row.update(execution_certainty=call['execution_certainty'],application_status=call['application_status'],
                                application_error=call['application_error'],outcome_ref=deepcopy(reference),
                                evidence_completeness=evidence['completeness'])
+                    if 'mcp_status' in call: row['mcp_status']=deepcopy(call['mcp_status'])
                 except Exception:
                     call=None
             if call is not None:
@@ -84,6 +86,8 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
             label+='; result evidence '+row['evidence_completeness']
         if row['unresolved_execution']: label+='; unresolved-execution guard retained'
         if row['state']=='completed' and row['application_status']=='unknown': label+='; application outcome unknown'
+        if row['mcp_status'] is not None:
+            label+='; MCP tool status '+row['mcp_status']['tool_status'].replace('_',' ')
         lines.append('Operation '+str(row['sequence'])+': '+label+'.')
     lines.append('No automatic retry, rollback or resume was attempted.')
     report['text']='\n'.join(lines)

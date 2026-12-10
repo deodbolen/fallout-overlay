@@ -29,6 +29,14 @@ class McpExecutionEvidence:
         self._certainty='definitely_not_sent'
         self._response_kind=None
         self._application_error=None
+        self._protocol_version=None
+        self._mcp_status=None
+
+    def _negotiated(self,version):
+        from yes_man_mcp_status import SUPPORTED_VERSIONS
+        with self._lock:
+            if self._certainty!='definitely_not_sent': raise ValueError('Invalid MCP negotiation evidence transition.')
+            self._protocol_version=version if type(version) is str and version in SUPPORTED_VERSIONS else None
 
     def _claim(self):
         with self._lock:
@@ -41,18 +49,23 @@ class McpExecutionEvidence:
                 raise ValueError('MCP dispatch cannot be replayed.')
             self._certainty='uncertain_send'
 
-    def _response(self, result=None, *, remote_error=False):
+    def _response(self, result=None, *, remote_error=False, result_available=True):
         with self._lock:
             if self._certainty!='uncertain_send': raise ValueError('Invalid MCP response evidence transition.')
             self._certainty='confirmed_response'
             self._response_kind='jsonrpc_error' if remote_error else 'result'
             if not remote_error and type(result) is dict and type(result.get('isError')) is bool:
                 self._application_error=result['isError']
+            from yes_man_mcp_status import classify_mcp_result
+            self._mcp_status=classify_mcp_result(result,self._protocol_version,
+                remote_error=remote_error,result_available=result_available)
 
     def snapshot(self):
         with self._lock:
-            return {'execution_certainty':self._certainty,'response_kind':self._response_kind,
+            result={'execution_certainty':self._certainty,'response_kind':self._response_kind,
                     'application_error':self._application_error}
+            if self._mcp_status is not None: result['mcp_status']=dict(self._mcp_status)
+            return result
 
     def _attach(self, error):
         # Metadata only; preserve legacy exception types/messages and never copy

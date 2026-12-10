@@ -218,3 +218,54 @@ must retain the stricter existing requirements. Do not default missing
 This task changes documentation only. Execution, authorization, budgets,
 cancellation and replay guards are unchanged. No tests, checks or live calls
 were performed.
+
+## Protocol status versus business outcome (II-G-FIX-03)
+
+The negotiated versions enforced by the current transports are MCP 2024-11-05
+(stdio) and 2025-03-26 (Streamable HTTP). Both official CallToolResult schemas
+declare optional Boolean `isError` with omitted meaning false:
+
+- https://github.com/modelcontextprotocol/specification/blob/main/schema/2024-11-05/schema.ts
+- https://github.com/modelcontextprotocol/specification/blob/main/schema/2025-03-26/schema.ts
+
+Runtime evidence records the version returned by successful initialization and
+retains a separate, bounded `mcp_status` on confirmed responses. It contains:
+
+- `protocol_version`: supported negotiated version, otherwise null.
+- `is_error_field`: omitted, false, true, malformed or unavailable. No field is
+  inserted into the raw result; malformed values are never copied into metadata.
+- `tool_status`: no_tool_error_reported for valid omitted/false results under
+  the supported versions, tool_error_reported for true, malformed_result for
+  invalid structures/flags, protocol_error for a matching JSON-RPC error, or
+  unavailable when the response/version evidence is insufficient.
+- `business_outcome`: always unverified. Neither a transport response nor a
+  protocol-level absence of error verifies persisted effects or domain claims.
+
+The original `application_error` remains the observed explicit Boolean or null;
+the compatibility `application_status` remains the existing conservative
+explicit-flag classification, not a business-success predicate. Thus omitted
+isError now has **known MCP tool status** while its old application_status still
+reads unknown. Explicit false also never establishes verified business success.
+
+The coordinator, retained stage evidence, ledger evidence references, sequence
+report and Reasoning evidence preserve the separate status. Metadata is checked
+against correlation and raw flag evidence; terminal/cleanup failures do not
+convert confirmed responses into definitely-not-sent. A response retained only
+as timeout metadata has unavailable raw-field evidence, never a fabricated
+explicit flag. Default Standard callbacks and raw result objects are unchanged.
+
+Continuation policy is deliberately unchanged in this increment. The two-step
+operation path, continuation gate and dependency resolver still require their
+existing explicit-false metadata and complete evidence, including explicit
+false in decoded dependency source data. Consequently the confirmed DailyRoll
+result with an omitted flag still stops dependent execution, despite its MCP
+status now correctly reporting no_tool_error_reported. Changing those guards
+requires a separately scoped continuation contract, not relabeling protocol
+success as business success. Trusted read-only classification and generic domain
+success verification remain unavailable. No safety is inferred from tool names,
+descriptions, missing annotations or model assertions. Authorization, budgets,
+deadlines, replay protections and sequential opt-in are unchanged.
+
+No tests, checks, application launches or live calls were performed for this
+implementation. Negotiation semantics were established from source and the
+official versioned schemas, not a new server connection.

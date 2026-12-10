@@ -68,5 +68,8 @@ def result_boundary(boundary,result,outcome=None):
                 value=outcome.get(key)
                 fields[key]=value if type(value) is str and value in allowed else None
             fields['application_error']=_field(outcome,'application_error')
+            if 'mcp_status' in outcome:
+                from yes_man_mcp_status import checked_mcp_status
+                fields['mcp_status']=checked_mcp_status(outcome['mcp_status'])
         _emit('mcp_'+boundary,**fields)
     except Exception: pass

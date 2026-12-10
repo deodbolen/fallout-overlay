@@ -73,6 +73,11 @@ def _evidence(snapshot):
                 prepared={'status':status,'execution_certainty':certainty,
                     'response_kind':kind,'application_status':app,'application_error':error,
                     'summary':_text(call.get('summary',''),4096)}
+                if 'mcp_status' in call:
+                    from yes_man_policy_operation_ledger import _outcome_fields
+                    _outcome_fields(call,snapshot['request_id'],stage['id'],identity)
+                    from yes_man_mcp_status import checked_mcp_status
+                    prepared['mcp_status']=checked_mcp_status(call['mcp_status'])
                 if 'model_evidence' in call:
                     prepared['model_evidence']=checked_result_evidence(call['model_evidence'])
                     if (status=='denied' and prepared['model_evidence']['reason']!='invocation_denied'):

@@ -40,6 +40,14 @@ def _outcome_fields(call,request_id,stage_id,preparation_id):
     if status=='success' and (certainty!='confirmed_response' or kind!='result'): raise ValueError
     if app=='no_mcp_error_reported' and (error is not False or kind!='result'): raise ValueError
     if app=='reported_error' and error is not True and kind!='jsonrpc_error': raise ValueError
+    if 'mcp_status' in call:
+        from yes_man_mcp_status import checked_mcp_status
+        protocol=checked_mcp_status(call['mcp_status'])
+        if certainty!='confirmed_response': raise ValueError
+        if (kind=='jsonrpc_error')!=(protocol['tool_status']=='protocol_error'): raise ValueError
+        expected={'omitted':None,'false':False,'true':True,'malformed':None}
+        field=protocol['is_error_field']
+        if field in expected and error is not expected[field]: raise ValueError
     return {key:call[key] for key in ('execution_certainty','response_kind','application_error','application_status')}
 
 
@@ -216,6 +224,7 @@ class _OperationLedger:
             calls=stage.get('output',{}).get('mcp_outcomes')
             if type(calls) is not list or position>=len(calls): raise ValueError
             call=calls[position]
+            _outcome_fields(call,self._request_id,record['stage_id'],record['preparation_id'])
             if (type(call) is not dict or call.get('request_id')!=self._request_id or
                     call.get('stage_id')!=record['stage_id'] or call.get('preparation_id')!=record['preparation_id']):
                 raise ValueError

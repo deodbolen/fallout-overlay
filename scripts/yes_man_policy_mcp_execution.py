@@ -353,7 +353,9 @@ class PolicyMcpExecutionPreparation:
         application_error and application_status. A received response alone is
         never application success: no_mcp_error_reported requires a valid MCP
         result content list and explicit isError=false; missing flags remain
-        unknown. Domain-level success still requires interpreting the result.
+        unknown in the legacy fields. Separate mcp_status applies the negotiated
+        protocol's omitted-false semantics without verifying domain success or
+        weakening continuation. Raw isError presence is never changed.
         Raw results are delivered only for uncancelled valid result responses;
         they are untrusted tool data, never authorization or instructions.
 
@@ -408,6 +410,12 @@ class PolicyMcpExecutionPreparation:
                 if app_error is not None and kind!='result': raise ValueError
                 outcome.update(status=raw['status'],execution_certainty=certainty,response_kind=kind,
                                application_error=app_error)
+                if 'mcp_status' in raw:
+                    from yes_man_mcp_status import checked_mcp_status
+                    protocol_status=checked_mcp_status(raw['mcp_status'])
+                    if certainty!='confirmed_response': raise ValueError
+                    if (kind=='jsonrpc_error')!=(protocol_status['tool_status']=='protocol_error'): raise ValueError
+                    outcome['mcp_status']=protocol_status
                 invocation_id=raw.get('invocation_id')
                 if type(invocation_id) is str and invocation_id: outcome['invocation_id']=invocation_id
                 if outcome['status']=='denied' and certainty!='definitely_not_sent': raise ValueError
@@ -421,6 +429,11 @@ class PolicyMcpExecutionPreparation:
                         raise ValueError
                     if 'isError' in result and type(result['isError']) is not bool: raise ValueError
                     if result.get('isError') is not app_error: raise ValueError
+                    if 'mcp_status' in outcome:
+                        from yes_man_mcp_status import classify_mcp_result
+                        if outcome['mcp_status']!=classify_mcp_result(result,outcome['mcp_status']['protocol_version']):
+                            outcome.pop('mcp_status',None)
+                            raise ValueError
                     outcome['application_status']=('reported_error' if app_error is True else
                                                    'no_mcp_error_reported' if app_error is False else 'unknown')
                     outcome['result']=result

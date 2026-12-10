@@ -402,6 +402,7 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
             raise ValueError
         safe={key:execution[key] for key in ('status','execution_certainty','response_kind','application_error',
                 'application_status','request_id','stage_id','preparation_id')}
+        if 'mcp_status' in execution: safe['mcp_status']=deepcopy(execution['mcp_status'])
         observed=deepcopy(safe)
         execution_activity('settled',execution)
         settled=True
