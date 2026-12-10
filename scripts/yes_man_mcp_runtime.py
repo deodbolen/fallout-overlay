@@ -386,6 +386,8 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         except McpResponseTimeout as error:
             evidence._response({'isError':error.application_error},remote_error=error.remote_error)
             raise
+        from yes_man_mcp_response_diagnostics import result_boundary
+        result_boundary('runtime_result',result)
         evidence._response(result)
         mark('dispatcher_response','post_response_cancellation_or_cleanup_failed')
         checkpoint()

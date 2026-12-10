@@ -323,6 +323,8 @@ class StdioTransport:
                     if type(response['id']) is not int or response['id'] != identifier:
                         self._pending_responses.append(response)
                         continue
+                from yes_man_mcp_response_diagnostics import transport_response
+                transport_response(method,response)
                 if time.monotonic() >= deadline:
                     self._pending_responses.append(response)
                     result=response.get('result')

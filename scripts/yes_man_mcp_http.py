@@ -124,6 +124,8 @@ class StreamableHttpTransport:
             raise ValueError('Malformed MCP JSON-RPC response.')
         if type(response.get('id')) is not int or response['id'] != identifier:
             raise ValueError('MCP JSON-RPC response ID does not match the request.')
+        from yes_man_mcp_response_diagnostics import transport_response
+        transport_response(method,response)
         if 'error' in response:
             error = response['error']
             if (not isinstance(error, dict) or type(error.get('code')) is not int or

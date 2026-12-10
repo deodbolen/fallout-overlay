@@ -106,6 +106,8 @@ def mcp_tool_response(message, tool_mapping, protocol, context=None, *, on_appro
             if time.monotonic()>=deadline: raise TimeoutError
         context.raise_if_cancelled()
         result=deepcopy(outcome[0])
+        from yes_man_mcp_response_diagnostics import result_boundary
+        result_boundary('terminal_delivery',result.get('result'),result)
         if _policy_dispatch_request is not None:
             if result.get('status') not in ('success','denied','cancelled','error'): raise ValueError
             if result.get('execution_certainty') not in ('definitely_not_sent','confirmed_response','uncertain_send'):

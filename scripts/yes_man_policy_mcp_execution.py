@@ -389,6 +389,8 @@ class PolicyMcpExecutionPreparation:
             with completion_lock:
                 if completed: return
                 completed=True
+            from yes_man_mcp_response_diagnostics import result_boundary
+            result_boundary('policy_coordinator_input',raw.get('result') if type(raw) is dict else None,raw)
             if type(raw) is dict and raw.get('execution_certainty') in ('uncertain_send','confirmed_response'):
                 mark('dispatcher_response','transport_or_response_rejected')
             outcome={'status':'error','execution_certainty':'uncertain_send',
@@ -432,6 +434,7 @@ class PolicyMcpExecutionPreparation:
                 outcome.pop('result',None)
             if outcome['status']=='error':
                 outcome['error']='Policy MCP invocation failed or its outcome could not be confirmed. No retry was attempted.'
+            result_boundary('policy_normalized',outcome.get('result'),outcome)
             try:
                 self._state.retain_sequence_outcome(outcome)
             except Exception:
