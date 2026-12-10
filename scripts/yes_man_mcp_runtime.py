@@ -100,7 +100,7 @@ def stage_mcp_tool_definitions(model_records, registry):
 def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                 context, on_complete, *, schedule=None, request_approval=None,
                                 pre_dispatch_guard=None, include_execution_evidence=False,
-                                approval_only=False, _diagnostics=None):
+                                approval_only=False, _diagnostics=None, definition_receipt=None):
     """Coordinate one trusted invocation asynchronously; return its fresh ID.
 
     on_complete(outcome) runs once on the GTK main loop. Outcomes contain
@@ -116,6 +116,9 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     dispatcher. 'approved' acknowledges a decision only, not reusable execution
     authority. Any in-memory approval is cancelled before completion; certainty
     remains definitely_not_sent. Default Standard behavior is unchanged.
+    Optional definition_receipt enables a fresh, bounded tools/list verification
+    on the actual runtime transport. No live caller enables this prerequisite
+    yet. It grants neither permission nor continuation; approval-only rejects it.
     """
     import threading
     import uuid
@@ -165,6 +168,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
 
     try:
         # Copy before handing control to workers or an asynchronous dialog.
+        if approval_only and definition_receipt is not None: raise ValueError
+        definition_snapshot=deepcopy(definition_receipt)
         proposed = json.loads(_arguments_snapshot(arguments))
         mapping = deepcopy(tool_mapping)
     except Exception:
@@ -196,6 +201,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                             context=request_context,
                                             invocation_id=invocation_id, approval=approval,
                                             execution_evidence=evidence,
+                                            **({'definition_receipt':definition_snapshot}
+                                               if definition_snapshot is not None else {}),
                                             **({'_diagnostics':_diagnostics} if _diagnostics is not None else {}),
                                             **({'pre_dispatch_guard':pre_dispatch_guard}
                                                if pre_dispatch_guard is not None else {}))
@@ -267,7 +274,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
 
 def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=None,
                            *, invocation_id=None, approval=None, pre_dispatch_guard=None,
-                           execution_evidence=None, _diagnostics=None):
+                           execution_evidence=None, _diagnostics=None, definition_receipt=None):
     """Execute one currently permitted invocation, without retries.
 
     Always Ask requires a trusted, exact single-use InvocationApproval. It is
@@ -295,6 +302,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         raise ValueError('A valid MCP execution evidence object is required.')
     evidence._claim()
     transport = None
+    continuity = None
     def mark(phase,reason):
         if callable(_diagnostics):
             try: _diagnostics(phase,reason)
@@ -352,10 +360,17 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
                                        authorization['server_id'], authorization['tool_name'], proposed)
         checkpoint()
         mark('execution_submission','transport_initialization_failed')
-        # A new execution connection cannot prove continuity of an older
-        # complete-definition scan. This invalidates metadata only, not grants.
-        from yes_man_mcp_definitions import invalidate
-        invalidate(server['id'])
+        if definition_receipt is not None:
+            mark('execution_submission','definition_continuity_rejected')
+            from yes_man_mcp_definition_continuity import RuntimeDefinitionContinuity
+            # Claim before reconnect atomically invalidates the old receipt.
+            # The constructor cannot grant approval or execute a tool.
+            continuity=RuntimeDefinitionContinuity(server,authorization['tool_name'],
+                                                    model_tool_name,definition_receipt)
+        else:
+            # Existing callers keep their original request path and budgets.
+            from yes_man_mcp_definitions import invalidate
+            invalidate(server['id'])
         transport = create_runtime_transport(server)
         checkpoint()
         if server['transport'] == 'stdio':
@@ -364,6 +379,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         initialized=transport.initialize(timeout=10)
         evidence._negotiated(initialized.get('protocolVersion') if type(initialized) is dict else None)
         checkpoint()
+        if continuity is not None:
+            mark('execution_submission','definition_continuity_rejected')
+            continuity.verify(server,transport,initialized.get('protocolVersion'),context)
+            checkpoint()
         mark('execution_submission','pre_dispatch_revalidation_rejected')
         current = revalidate_tool_permission(model_tool_name, mapping)
         if current != authorization:
@@ -380,6 +399,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
             checkpoint()
         # Mark at the actual invocation boundary, not worker startup. Once the
         # transport is entered, errors cannot establish definite non-execution.
+        if continuity is not None:
+            mark('execution_submission','definition_continuity_rejected')
+            evidence._verified_definition(continuity.consume(server,transport,context))
+            checkpoint()
         evidence._attempt()
         mark('dispatcher_response','transport_response_failed')
         try:
@@ -404,6 +427,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
     except Exception:
         raise evidence._attach(RuntimeError('MCP tool invocation failed or was not authorized.')) from None
     finally:
+        if continuity is not None: continuity.close()
         if transport is not None:
             unwinding = sys.exc_info()[0] is not None
             close = getattr(transport, 'close', None)

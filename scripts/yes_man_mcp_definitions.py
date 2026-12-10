@@ -152,3 +152,22 @@ def require_definition(receipt,tool_name):
             return result
     except Exception:
         raise ValueError(_ERROR) from None
+
+
+def claim_runtime_definition(server,tool_name,receipt):
+    """Atomically consume a current scan as the baseline for one reconnect.
+
+    Only digest/identity metadata leaves this claim. The new generation stays
+    unusable until a complete same-transport scan publishes successfully.
+    """
+    try:
+        with _lock:
+            record=require_definition(receipt,tool_name)
+            if (receipt['server_id']!=server['id'] or
+                    receipt['connection_identity']!=connection_identity(server)): raise ValueError
+            _current(server)
+            refresh_id=begin_refresh(server)
+            return {'source_receipt':deepcopy(receipt),'refresh_id':refresh_id,
+                    'definition_digest':record['definition_digest']}
+    except Exception:
+        raise ValueError(_ERROR) from None

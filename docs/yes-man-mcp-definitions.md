@@ -100,5 +100,12 @@ without weakening the existing authorization or replay guards. This task does
 not establish a transaction between saved configuration and remote metadata;
 consumers must revalidate at their actual use boundary.
 
+II-G-FIX-06 adds an optional runtime continuity boundary on the existing
+coordinator/dispatcher; see `yes-man-mcp-definition-continuity.md`. It atomically
+claims the old receipt, scans complete definitions on the initialized runtime
+transport and requires exact digest/generation matching before tools/call.
+Existing live callers do not opt into it yet. Classification and continuation
+integration remain disabled.
+
 No tests, checks, syntax validation, launches, live discovery or test-file
 changes were performed. Independent validation remains required.

@@ -31,6 +31,13 @@ class McpExecutionEvidence:
         self._application_error=None
         self._protocol_version=None
         self._mcp_status=None
+        self._definition_verification=None
+
+    def _verified_definition(self,record):
+        from copy import deepcopy
+        with self._lock:
+            if self._certainty!='definitely_not_sent': raise ValueError('Invalid definition evidence transition.')
+            self._definition_verification=deepcopy(record)
 
     def _negotiated(self,version):
         from yes_man_mcp_status import SUPPORTED_VERSIONS
@@ -65,6 +72,9 @@ class McpExecutionEvidence:
             result={'execution_certainty':self._certainty,'response_kind':self._response_kind,
                     'application_error':self._application_error}
             if self._mcp_status is not None: result['mcp_status']=dict(self._mcp_status)
+            if self._definition_verification is not None:
+                from copy import deepcopy
+                result['definition_verification']=deepcopy(self._definition_verification)
             return result
 
     def _attach(self, error):
