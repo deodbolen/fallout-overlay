@@ -290,6 +290,48 @@ class PolicyRequestState:
             elif operation['sequence']!=1 or operation['dependency_validation']!='not_required':
                 raise ValueError('A later operation requires validated dependencies.')
 
+    def retain_sequence_outcome(self,outcome):
+        """One immutable coordinator observation, even after request termination.
+
+        Reporting-only: cannot reserve work, reopen a stage or clear cleanup.
+        Full raw result is redacted once into the existing stage evidence slot.
+        """
+        with self._lock:
+            if self._continuation_contract is None or self._continuation_contract.get('execution_enabled') is not True:
+                return None
+            self._observe_cancellation()
+            from yes_man_policy_sequence_report import retained_outcome
+            call=retained_outcome(outcome)
+            if call['request_id']!=self._request_id: raise ValueError('Sequence outcome ownership mismatch.')
+            operation=next((row for row in self._operations._heads() if row['stage_id']==call['stage_id']),None)
+            if operation is None or operation['preparation_id']!=call['preparation_id'] or not operation['submitted']:
+                raise ValueError('Sequence outcome correlation mismatch.')
+            stage=next(row for row in self._stages if row['id']==call['stage_id'])
+            owned=_output_snapshot({'mcp_outcomes':[call]})
+            if stage.get('output') is not None:
+                if stage['output']!=owned: raise ValueError('Retained sequence outcome cannot be overwritten.')
+                return deepcopy(stage['output']['mcp_outcomes'][0])
+            candidate=self.snapshot()
+            target=next(row for row in candidate['stages'] if row['id']==stage['id'])
+            target['output']=owned
+            self._operations.observe_outcome(candidate,operation['operation_id'])
+            stage['output']=owned
+            return deepcopy(call)
+
+    def stop_sequence(self,*,cancelled=False):
+        """Seal future work while preserving every retained stage/outcome."""
+        with self._lock:
+            if self._continuation_contract is None or self._continuation_contract.get('execution_enabled') is not True:
+                raise ValueError('An explicitly enabled sequence is required.')
+            self._observe_cancellation()
+            reason='user_cancelled' if cancelled or self._context.is_cancelled() else 'request_failed'
+            if self._status=='pending':
+                self._status='cancelled' if reason=='user_cancelled' else 'failed'
+                if self._stages and self._stages[-1]['status']=='pending':
+                    self._stages[-1]['status']=self._status
+            self._operations.terminate(reason)
+            return self.snapshot()
+
     def _observe_cancellation(self):
         if self._context.is_cancelled() and self._status=='pending':
             self._status='cancelled'
@@ -364,6 +406,9 @@ class PolicyRequestState:
         with self._lock:
             stage=self._pending(token)
             owned=_output_snapshot(output)
+            if (self._continuation_contract is not None and stage.get('output') is not None and
+                    stage['output']!=owned):
+                raise ValueError('Retained sequence stage evidence cannot be overwritten.')
             self._active()
             stage.update(status='completed',output=owned)
 

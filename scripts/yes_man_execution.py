@@ -12,11 +12,15 @@ def policy_reply(config, messages, *, context, **capabilities):
         raise ValueError('A Policy-bound request context is required.')
     context.raise_if_cancelled()
     if set(capabilities)-{'policy_manual_tool_selected','policy_discovery_metadata','policy_discovery_status',
-                         'policy_approval_handler','policy_execution_activity','policy_presentation_handler'}:
+                         'policy_approval_handler','policy_execution_activity','policy_presentation_handler',
+                         'policy_sequence_report_handler'}:
         raise ValueError('Policy read-only chat does not support tool capabilities.')
     presentation_handler=capabilities.get('policy_presentation_handler')
     if presentation_handler is not None and not callable(presentation_handler):
         raise ValueError('Invalid Policy presentation receiver.')
+    sequence_report_handler=capabilities.get('policy_sequence_report_handler')
+    if sequence_report_handler is not None and not callable(sequence_report_handler):
+        raise ValueError('Invalid Policy sequence report receiver.')
     from yes_man_policy_conversation import classify_read_only_policy, orchestrate_read_only_policy, policy_discovery_task
     from yes_man_llm_policy_resolver import resolve_selected_roles
     from yes_man_request import RequestCancelled
@@ -61,6 +65,10 @@ def policy_reply(config, messages, *, context, **capabilities):
             capabilities.get('policy_execution_activity'))
     else:
         outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
+    if (sequence is not None and sequence_report_handler is not None and
+            (outcome['status'] in ('success','cancelled') or context.is_cancelled())):
+        try: sequence_report_handler(outcome['sequence_report'])
+        except Exception: pass  # Display failures cannot affect execution or trigger replay.
     context.raise_if_cancelled()
     if outcome['status']=='cancelled': raise RequestCancelled('Request cancelled.')
     if outcome['status']!='success':

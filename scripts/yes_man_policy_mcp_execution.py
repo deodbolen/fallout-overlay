@@ -432,6 +432,10 @@ class PolicyMcpExecutionPreparation:
                 outcome.pop('result',None)
             if outcome['status']=='error':
                 outcome['error']='Policy MCP invocation failed or its outcome could not be confirmed. No retry was attempted.'
+            try:
+                self._state.retain_sequence_outcome(outcome)
+            except Exception:
+                outcome['reporting_error']='sequence_outcome_retention_failed'
             if outcome['execution_certainty']=='uncertain_send' or outcome['status']=='error':
                 try: self._state.fail_stage(stored['stage_id'])
                 except (ValueError,RequestCancelled): pass

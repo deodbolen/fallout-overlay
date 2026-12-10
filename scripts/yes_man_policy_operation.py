@@ -142,6 +142,7 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
     """Explicit opt-in worker workflow. Existing coordinator owns every dispatch."""
     from yes_man_policy_continuation_gate import operation_heads
     from yes_man_policy_dependencies import project_dependency_observations
+    from yes_man_policy_sequence_report import sequence_report
     state=None; outcomes=[]; pending=False; observed=None
     current={'phase':'intent_validation','reason':'invalid_sequence_opt_in'}
     def mark(phase,reason):
@@ -149,13 +150,12 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
                 re.fullmatch(r'[a-z_]{1,64}',phase) and re.fullmatch(r'[a-z_]{1,64}',reason)):
             current.update(phase=phase,reason=reason)
     def stopped(cancelled=False):
-        confirmed=sum(row.get('execution_certainty')=='confirmed_response' for row in outcomes)
-        certainty=(observed or {}).get('execution_certainty','uncertain_send' if pending else 'definitely_not_sent')
+        cancelled=cancelled or (isinstance(context,RequestContext) and context.is_cancelled())
+        snapshot=state.stop_sequence(cancelled=cancelled) if state is not None else None
+        report=sequence_report(snapshot,current['phase'],current['reason'],cancelled=cancelled)
         result={'status':'cancelled' if cancelled else 'error','execution':{'operations':outcomes},
             'pending_execution_evidence':deepcopy(observed) if pending else None,
-            'error':'Policy sequence stopped [phase='+current['phase']+'; reason='+current['reason']+
-                    '; certainty='+certainty+']. Confirmed MCP responses: '+str(confirmed)+
-                    '. Remaining operations were not submitted. No retry was attempted.'}
+            'sequence_report':report,'error':report['text']}
         if state is not None:
             result.update(request_id=state.snapshot()['request_id'],operation_ledger=state.snapshot()['operation_ledger'])
         return result
@@ -176,10 +176,10 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
             workflow_timeout_seconds=plan['timeout_seconds'],enable_execution=True)
         session=PolicyDiscoverySession(context,discovery_metadata,limit=5,max_requests=2,selected_policy=policy)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True)
-        identities=[]; answer=None; reasoning_stage=None
-        for index,row in enumerate(plan['operations']):
-            context.raise_if_cancelled()
-            observed=None
+        identities=[]; dependency_bindings=[]; answer=None; reasoning_stage=None
+        # Both planned identities exist before any work. A stopped predecessor
+        # can therefore leave an explicit not-attempted successor in the ledger.
+        for row in plan['operations']:
             dependencies=[]; bindings=[]
             for number,dependency in enumerate(row['dependencies']):
                 reference={'operation_id':identities[dependency['source_operation']],
@@ -188,9 +188,15 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
                 dependencies.append(reference)
                 bindings.append({'dependency_index':number,'argument_pointer':dependency['argument_pointer'],
                                  'observation':'returned_value'})
-            mark('stage_handoff','operation_reservation_rejected')
             operation=state.create_operation(expected_snapshot=state.snapshot(),dependencies=dependencies)
             identity=operation['operation_id']; identities.append(identity)
+            dependency_bindings.append((dependencies,bindings))
+        for index,row in enumerate(plan['operations']):
+            context.raise_if_cancelled()
+            observed=None
+            identity=identities[index]
+            dependencies,bindings=dependency_bindings[index]
+            mark('stage_handoff','operation_reservation_rejected')
             decision=state.reserve_continuation(identity,context=context,expected_snapshot=state.snapshot())
             if decision['decision']!='continue':
                 mark('stage_handoff',decision['reason']); raise ValueError
@@ -239,11 +245,7 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
             observed={key:execution.get(key) for key in ('execution_certainty','response_kind','application_error')}
             if execution.get('request_id')!=state.snapshot()['request_id'] or execution.get('stage_id')!=stage_id:
                 raise ValueError
-            safe={key:execution[key] for key in ('status','execution_certainty','response_kind','application_error',
-                       'application_status','request_id','stage_id','preparation_id')}
-            if 'invocation_id' in execution: safe['invocation_id']=execution['invocation_id']
-            safe['model_evidence']=prepare_result_evidence(execution)
-            safe['summary']='Untrusted redacted result evidence is '+safe['model_evidence']['completeness']+'. A response is not proof of business success.'
+            safe=state.retain_sequence_outcome(execution)
             outcomes.append(safe)
             execution_activity('settled',execution); pending=False
             context.raise_if_cancelled()
@@ -263,15 +265,19 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
             reasoning_stage=continuation.reserve({'request_id':state.snapshot()['request_id'],'stage_id':stage_id,
                                                   'decision':'need_reasoning','operation_id':identity})
             answer=continuation.invoke(reasoning_stage['stage_id'],messages)
-            if answer['status']!='success': raise ValueError
+            if answer['status']!='success':
+                mark('answer_continuation',answer.get('reason','reasoning_continuation_rejected')); raise ValueError
         mark('answer_continuation','final_presentation_rejected')
         final=continuation.reserve({'request_id':state.snapshot()['request_id'],
                                   'stage_id':reasoning_stage['stage_id'],'decision':'answer'})
         answer=continuation.invoke(final['stage_id'],messages)
         context.raise_if_cancelled()
-        if answer['status']!='success' or state.snapshot()['status']!='completed': raise ValueError
+        if answer['status']!='success' or state.snapshot()['status']!='completed':
+            mark('answer_continuation',answer.get('reason','final_presentation_rejected')); raise ValueError
+        report=sequence_report(state.snapshot(),'complete','all_operations_completed',successful=True)
         return {'status':'success','request_id':state.snapshot()['request_id'],'text':answer['text'],
                 'factual_answer':answer['factual_answer'],'execution':{'operations':outcomes},
+                'sequence_report':report,
                 'operation_ledger':state.snapshot()['operation_ledger']}
     except RequestCancelled as error:
         observed=observed or getattr(error,'execution_evidence',None)

@@ -47,7 +47,8 @@ remain owned by the request.
 
 For each operation:
 
-1. Create an immutable ledger identity and reserve bounded operation credits.
+1. Both immutable planned ledger identities are created before starting work.
+   Reserve bounded operation credits only when that operation is permitted.
 2. Use the existing Tool Discovery role/session. Require one eligible canonical
    selection from the saved service explicitly named in that step.
 3. Issue a fresh session receipt/handoff and operation-labelled execution stage.
@@ -123,7 +124,9 @@ automatic rollback or replay is attempted. Do not blindly resubmit a partially
 completed modifying sequence.
 
 Large cumulative evidence can still exceed the unchanged aggregate limit and
-stop finalization after operations have completed. Exact paths and argument
+stop model finalization after operations have completed. A deterministic report
+from retained ledger/stage evidence remains available without another inference.
+Exact paths and argument
 provenance must be supplied; arbitrary semantic dependencies and inferred plans
 are not supported. Disabling the environment setting on the next launch restores
 the default rejection of sequence commands; no saved settings are modified.
@@ -132,3 +135,42 @@ No tests, checks, syntax validation, application launches, live approvals or MCP
 operations were performed during this implementation-only task. The new path
 requires independent Debian validation; existing single-operation regression
 behavior has not been exercised here.
+
+## Partial completion and failure reporting (II-F)
+
+Every terminated sequence returns a structured `sequence_report` with two
+ordered operation rows, counts, request/ledger revision, phase and fixed reason.
+Rows distinguish completed invocations, failed, denied, cancelled, uncertain and
+not-attempted operations. Confirmed transport responses are explicitly distinct
+from verified business success. An unstarted successor remains not attempted.
+
+The existing stage output is the only result evidence store. The coordinator
+retains its sanitized outcome there before failure or cancellation can terminate
+the stage; ledger revisions reference that evidence and never copy raw results.
+An observation cannot reopen work, replace an outcome, refund a budget or clear
+an unresolved-execution guard. Late observations may preserve certainty after
+termination, but never resume the sequence. Reports are snapshots as of their
+ledger revision; already displayed reports are not automatically refreshed for
+later coordinator observations.
+
+Denial, cancellation, deadline expiry, dependency failure and evidence exhaustion
+stop further operations. Previous confirmed outcomes remain visible. Aggregate
+evidence exhaustion is reported as `evidence_budget_exhausted`; it does not cause
+result slicing or an additional finalization inference. Successful and cancelled
+reports use a display-only terminal queue, including when the chat is reopened;
+failed reports use the existing error display. Reports do not become conversation
+history or Personality input. No retry, rollback or automatic resume is provided.
+
+All existing bounds remain: two execution attempts, two discovery requests,
+eight total model credits, one pending operation, 600-second default workflow
+deadline (1800 maximum), 32-KiB result evidence envelope and 64-KiB aggregate
+serialized stage evidence. The ledger remains bounded to 16 operations, 128
+revisions and 256 KiB; observation/termination headroom is reserved before
+submission. Deadline expiration does not interrupt blocking I/O or discard an
+already submitted operation's later evidence.
+
+For manual validation use exactly the launch command and two-step JSON above,
+after substituting the real enabled service label and verified schema paths.
+The illustrative paths are not promises about any server's schema. Validate
+denial/cancellation and partial completion separately before using modifying
+workflows. No automated or live validation was performed for II-F, as requested.

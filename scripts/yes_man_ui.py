@@ -1252,6 +1252,9 @@ def chat(nav):
     elif not isinstance(nav.yes_man_display_messages,ChatTranscript):
         nav.yes_man_display_messages=ChatTranscript(nav.yes_man_display_messages)
     transcript=nav.yes_man_display_messages
+    if not hasattr(nav,'yes_man_sequence_reports'):
+        nav.yes_man_sequence_reports=queue.SimpleQueue()
+    sequence_reports=nav.yes_man_sequence_reports
     _refresh_mcp_response_visibility(transcript)
     discovery_progress=None
     activity=queue.SimpleQueue()
@@ -1273,6 +1276,11 @@ def chat(nav):
     try:
         while True:
             if _exit_requested.is_set(): return
+            while True:
+                try: original_transcript,report=sequence_reports.get_nowait()
+                except queue.Empty: break
+                original_transcript.append(report)
+                if original_transcript is transcript: offset=10**9
             try: proposal,resolve=approvals.get_nowait()
             except queue.Empty: pass
             else:
@@ -1410,7 +1418,7 @@ def chat(nav):
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
                          context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals,
                          mode_state=mode_state,mode_token=mode_token,discovery_status=discovery_status_snapshot,
-                         presentation=presentation):
+                         presentation=presentation,sequence_reports=sequence_reports,transcript=transcript):
                     mcp_pending=False
                     try:
                         context.raise_if_cancelled()
@@ -1505,6 +1513,9 @@ def chat(nav):
                             capabilities['policy_approval_handler']=lambda proposal,resolve: approvals.put((proposal,resolve))
                             capabilities['policy_execution_activity']=policy_execution_activity
                             capabilities['policy_presentation_handler']=presentation.append
+                            capabilities['policy_sequence_report_handler']=lambda report: sequence_reports.put((
+                                transcript,{'role':'notice' if report['status']=='completed' else 'error',
+                                            'content':report['text']}))
                         response=execute_request(config,messages,context=context,**capabilities)
                         context.raise_if_cancelled()
                         result.append(response)

@@ -25,6 +25,24 @@ def _token(value):
     return value
 
 
+def _outcome_fields(call,request_id,stage_id,preparation_id):
+    """Validate coordinator metadata, never infer application success."""
+    if (type(call) is not dict or call.get('request_id')!=request_id or
+            call.get('stage_id')!=stage_id or call.get('preparation_id')!=preparation_id): raise ValueError
+    status=call.get('status'); certainty=call.get('execution_certainty'); kind=call.get('response_kind')
+    error=call.get('application_error'); app=call.get('application_status')
+    if status not in ('success','denied','error','cancelled'): raise ValueError
+    if certainty not in ('definitely_not_sent','confirmed_response','uncertain_send'): raise ValueError
+    if kind not in (None,'result','jsonrpc_error') or (certainty=='confirmed_response')!=(kind is not None): raise ValueError
+    if error is not None and (type(error) is not bool or kind!='result'): raise ValueError
+    if app not in ('reported_error','no_mcp_error_reported','unknown'): raise ValueError
+    if status=='denied' and certainty!='definitely_not_sent': raise ValueError
+    if status=='success' and (certainty!='confirmed_response' or kind!='result'): raise ValueError
+    if app=='no_mcp_error_reported' and (error is not False or kind!='result'): raise ValueError
+    if app=='reported_error' and error is not True and kind!='jsonrpc_error': raise ValueError
+    return {key:call[key] for key in ('execution_certainty','response_kind','application_error','application_status')}
+
+
 def _pointer(value):
     # RFC 6901 pointer into the decoded redacted result_json document. No value
     # is extracted here; no wildcard, append or executable path language exists.
@@ -66,9 +84,22 @@ class _OperationLedger:
         # the ledger must never prevent observing the original cancellation.
         heads={head['operation_id']:head for head in self._heads()}
         heads[owned['operation_id']]=owned
-        terminal_reserve=[dict(head,revision=head['revision']+1,state='cancelled',
-                               reason='dependency_unavailable',outcome_unresolved=head['submitted'])
-                          for head in heads.values() if head['state'] not in _TERMINAL]
+        terminal_reserve=[]
+        for head in heads.values():
+            opened=head['state'] not in _TERMINAL
+            terminal=dict(head,revision=head['revision']+1,state='cancelled',
+                          reason='dependency_unavailable',outcome_unresolved=head['submitted'])
+            if head['submitted'] and head['outcome_ref'] is None:
+                # Reserve both observation+completion, or termination+late
+                # observation, before any invocation can be submitted.
+                reference={'stage_id':head['stage_id'],'outcome_index':0}
+                terminal.update(execution_certainty='definitely_not_sent',response_kind='jsonrpc_error',
+                    application_status='no_mcp_error_reported',application_error=False,observed_status='cancelled',
+                    outcome_ref=reference,evidence_ref=dict(reference,field='model_evidence'),
+                    evidence_state='unavailable',invocation_id='0'*32)
+                terminal_reserve.append(terminal)
+                if opened: terminal_reserve.append(dict(terminal,revision=head['revision']+2))
+            elif opened: terminal_reserve.append(terminal)
         projected=self._events+[owned]+terminal_reserve
         if len(projected)>MAX_EVENTS: raise ValueError
         encoded=json.dumps({'revision':len(projected),'records':projected},
@@ -103,6 +134,7 @@ class _OperationLedger:
             'continuation_reservation':None,
             'execution_certainty':None,'response_kind':None,'application_error':None,'application_status':None,
             'outcome_ref':None,'evidence_ref':None,'evidence_state':'not_available',
+            'observed_status':None,
             'dependencies':dependencies,'dependency_validation':'unvalidated' if dependencies else 'not_required',
             'dependency_check':None,
             'reason':None,'outcome_unresolved':False})
@@ -255,9 +287,42 @@ class _OperationLedger:
         for head in list(self._heads()):
             if head['state'] in _TERMINAL: continue
             record=deepcopy(head)
-            record.update(revision=head['revision']+1,state='cancelled' if reason=='user_cancelled' else 'failed',
+            terminal=('not_attempted' if head['state']=='planned' else
+                      'cancelled' if reason=='user_cancelled' else 'failed')
+            record.update(revision=head['revision']+1,state=terminal,
                           reason=reason,outcome_unresolved=head['submitted'])
             self._append(record)
+
+    def observe_outcome(self,snapshot,operation_id):
+        """Append one immutable observation, including after failure/cancellation.
+
+        Never reopen a terminal operation or clear unresolved cleanup. Prior
+        records remain intact; later complete() still owns normal finalization.
+        """
+        index=self._latest.get(operation_id)
+        if index is None: raise ValueError
+        record=deepcopy(self._events[index])
+        if not record['submitted'] or record['state'] not in ('submitted','failed','cancelled'): raise ValueError
+        stage=next(row for row in snapshot['stages'] if row['id']==record['stage_id'])
+        call=stage['output']['mcp_outcomes'][0]
+        fields=_outcome_fields(call,self._request_id,record['stage_id'],record['preparation_id'])
+        reference={'stage_id':stage['id'],'outcome_index':0}
+        if record['outcome_ref'] is not None:
+            if record['outcome_ref']!=reference or record['observed_status']!=call['status'] or any(
+                    record[key]!=value for key,value in fields.items()): raise ValueError
+            return deepcopy(record)
+        from yes_man_policy_result_evidence import checked_result_evidence
+        evidence=checked_result_evidence(call['model_evidence'])
+        record.update(fields,revision=record['revision']+1,observed_status=call['status'],
+            outcome_ref=reference,evidence_ref=dict(reference,field='model_evidence'),
+            evidence_state=evidence['completeness'])
+        if call.get('invocation_id') is not None:
+            invocation=_token(call['invocation_id'])
+            if record['invocation_id'] is not None and record['invocation_id']!=invocation: raise ValueError
+            if any(other['operation_id']!=operation_id and other['invocation_id']==invocation for other in self._heads()):
+                raise ValueError
+            record['invocation_id']=invocation
+        return self._append(record)
 
     def all_terminal(self):
         return all(record['state'] in _TERMINAL and not record['outcome_unresolved'] for record in self._heads())

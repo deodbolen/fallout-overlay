@@ -17,9 +17,13 @@ def _text(value, limit):
     return ''.join(char for char in value if char.isprintable() or char in '\n\t')
 
 
+class _EvidenceBudgetExceeded(ValueError):
+    pass
+
+
 def _evidence(snapshot):
     """Whitelist trusted stage summaries; raw configs/results never enter prompts."""
-    if len(snapshot['stages'])>64: raise ValueError
+    if len(snapshot['stages'])>64: raise _EvidenceBudgetExceeded
     result=[]
     for stage in snapshot['stages'][:-1]:
         if stage['status']!='completed': raise ValueError
@@ -84,7 +88,7 @@ def _evidence(snapshot):
         else:
             item['text']=_text(output['text'],16384)
         result.append(item)
-    if len(json.dumps(result,ensure_ascii=True,allow_nan=False))>65536: raise ValueError
+    if len(json.dumps(result,ensure_ascii=True,allow_nan=False))>65536: raise _EvidenceBudgetExceeded
     return result
 
 
@@ -336,8 +340,11 @@ class PolicyModelContinuation:
         except RequestCancelled:
             self._state.snapshot()  # Observe cancellation without storing a late result.
             raise
-        except Exception:
+        except Exception as error:
             context.raise_if_cancelled()
+            if (isinstance(error,_EvidenceBudgetExceeded) and
+                    (self._state.snapshot().get('continuation_contract') or {}).get('execution_enabled') is True):
+                failure_reason='evidence_budget_exhausted'
             if claimed:
                 try: self._state.fail_stage(stage_id)
                 except ValueError: pass
