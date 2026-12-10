@@ -87,6 +87,10 @@ def decide_continuation(snapshot,operation_id,*,now):
             return decision('stop_invalid','continuation_scope_unproven')
         if dependencies and proposed['dependency_validation']!='validated':
             return decision('stop_evidence_unavailable','dependencies_not_validated')
+        if dependencies:
+            from yes_man_policy_dependencies import checked_dependency_receipt
+            if not checked_dependency_receipt(snapshot,proposed):
+                return decision('stop_evidence_unavailable','dependency_validation_provenance_invalid')
         if not dependencies and proposed['dependency_validation']!='not_required':
             return decision('stop_invalid','dependency_state_invalid')
         preceding_ids={head['operation_id'] for head in preceding}

@@ -37,6 +37,20 @@ def _pointer(value):
     return value
 
 
+def _dependency_reference(dependency):
+    if (type(dependency) is not dict or
+            set(dependency) not in ({'operation_id','result_json_pointer'},
+                                   {'operation_id','result_json_pointer','embedded_json_pointer'})):
+        raise ValueError
+    base=_pointer(dependency['result_json_pointer'])
+    embedded=dependency.get('embedded_json_pointer')
+    if 'embedded_json_pointer' in dependency:
+        _pointer(embedded)
+        if (len(base)+len(embedded)>MAX_POINTER_CHARS or
+                base.count('/')+embedded.count('/')>MAX_POINTER_SEGMENTS): raise ValueError
+    return (dependency['operation_id'],base,embedded)
+
+
 class _OperationLedger:
     def __init__(self,request_id):
         self._request_id=request_id
@@ -76,11 +90,9 @@ class _OperationLedger:
         if type(dependencies) is not list or len(dependencies)>MAX_DEPENDENCIES: raise ValueError
         seen=set()
         for dependency in dependencies:
-            if type(dependency) is not dict or set(dependency)!={'operation_id','result_json_pointer'}: raise ValueError
+            key=_dependency_reference(dependency)
             predecessor=dependency['operation_id']
             if type(predecessor) is not str or predecessor not in self._latest: raise ValueError
-            pointer=_pointer(dependency['result_json_pointer'])
-            key=(predecessor,pointer)
             if key in seen: raise ValueError
             seen.add(key)
         return self._append({'operation_id':identifier,'sequence':len(self._latest)+1,
@@ -92,6 +104,7 @@ class _OperationLedger:
             'execution_certainty':None,'response_kind':None,'application_error':None,'application_status':None,
             'outcome_ref':None,'evidence_ref':None,'evidence_state':'not_available',
             'dependencies':dependencies,'dependency_validation':'unvalidated' if dependencies else 'not_required',
+            'dependency_check':None,
             'reason':None,'outcome_unresolved':False})
 
     def transition(self,snapshot,operation_id,transition,details):
@@ -129,6 +142,9 @@ class _OperationLedger:
             from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
             if re.fullmatch(MCP_TOOL_ALIAS_PATTERN,name) is None: raise ValueError
             if snapshot.get('execution_target') is not None and snapshot['execution_target']!=name: raise ValueError
+            check=record.get('dependency_check')
+            if record['dependency_validation']=='validated' and check['proof']['target']['canonical_name']!=name:
+                raise ValueError
             binding=mapping[name]
             if type(binding) is not dict: raise ValueError
             server=binding.get('server_id'); tool=binding.get('tool_name')
@@ -154,7 +170,7 @@ class _OperationLedger:
             if previous!='prepared' or set(details)!={'invocation_id'}: raise ValueError
             stage=by_id.get(record['stage_id'])
             if (stage is None or stage['id']!=snapshot['current_stage'] or stage['status']!='pending' or
-                    record['dependency_validation']!='not_required'): raise ValueError
+                    record['dependency_validation'] not in ('not_required','validated')): raise ValueError
             invocation=details['invocation_id']
             if invocation is not None:
                 _token(invocation)
@@ -211,6 +227,18 @@ class _OperationLedger:
         if record['state']!='planned' or record['continuation_reservation'] is not None: raise ValueError
         record.update(revision=record['revision']+1,state='workflow_reserved',
             continuation_reservation={'reservation_id':uuid4().hex,'costs':dict(costs)})
+        return self._append(record)
+
+    def record_dependency_check(self,operation_id,check):
+        """Only the owning state's deterministic resolver supplies this verdict."""
+        index=self._latest.get(operation_id)
+        if index is None: raise ValueError
+        record=deepcopy(self._events[index])
+        if (record['state']!='planned' or record['dependency_validation']!='unvalidated' or
+                record['dependency_check'] is not None or not record['dependencies']): raise ValueError
+        if type(check) is not dict or set(check)!={'status','reason','proof'}: raise ValueError
+        if check['status'] not in ('validated','rejected'): raise ValueError
+        record.update(revision=record['revision']+1,dependency_validation=check['status'],dependency_check=deepcopy(check))
         return self._append(record)
 
     def terminate(self,reason):

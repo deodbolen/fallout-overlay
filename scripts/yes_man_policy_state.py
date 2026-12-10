@@ -159,7 +159,8 @@ class PolicyRequestState:
         private preparation/invocation IDs only. complete references a retained
         stage outcome/evidence, without copying result bodies. skip/not_attempted
         require fixed application reason categories. Completed heads are sealed.
-        Dependencies stay unvalidated and block submission in this increment.
+        Dependencies require the separate deterministic validation API; a ledger
+        verdict still cannot authorize or dispatch an operation.
         """
         with self._lock:
             self._active(new_work=transition not in ('complete','skip','not_attempted'))
@@ -169,6 +170,64 @@ class PolicyRequestState:
                 return self._operations.transition(current,operation_id,transition,details)
             except Exception:
                 raise ValueError('Policy operation transition is invalid, stale, terminal, or exceeds its state limit.') from None
+
+    def validate_operation_dependencies(self,operation_id,bindings,proposed_arguments,*,
+                                        session,canonical_name,current_discovery_metadata,
+                                        context,expected_snapshot):
+        """Validate exact retained observations and append a one-shot verdict.
+
+        The session owns the trusted schema catalog. Returned arguments and
+        projection are private caller data; only digests/references enter the
+        ledger. This neither binds an executable preparation nor grants access.
+        """
+        from yes_man_policy_continuation_gate import operation_heads
+        from yes_man_policy_dependencies import validate_dependencies
+        from yes_man_policy_discovery import PolicyDiscoverySession
+        from yes_man_policy_tool_registry import build_policy_tool_registry, select_policy_tools
+        from yes_man_llm_policy_resolver import resolve_selected_roles
+        def rejected(reason): return {'status':'rejected','reason':reason}
+        with self._lock:
+            if context is not self._context: return rejected('request_owner_mismatch')
+            self._active(new_work=True)
+            current=self.snapshot()
+            if expected_snapshot!=current: return rejected('stale_request_snapshot')
+            operation=next((row for row in operation_heads(current) if row['operation_id']==operation_id),None)
+            if (operation is None or operation['state']!='planned' or not operation['dependencies'] or
+                    operation['dependency_validation']!='unvalidated' or operation['dependency_check'] is not None):
+                return rejected('dependent_operation_invalid_or_already_checked')
+            if any(stage['status']=='pending' for stage in self._stages): return rejected('stage_pending')
+            check={'status':'rejected','reason':'trusted_selection_unavailable','proof':None}
+            result=rejected(check['reason'])
+            acquired=False
+            try:
+                if not isinstance(session,PolicyDiscoverySession) or session._context is not context: raise ValueError
+                # Existing session code takes its lock before reading state.
+                # Never wait for that lock while holding the state lock.
+                acquired=session._lock.acquire(blocking=False)
+                if not acquired: return rejected('discovery_session_busy')
+                if session._policy['policy_id']!=self._policy_id: raise ValueError
+                resolved=resolve_selected_roles(expected_revision=session._policy['revision'],
+                    expected_policy_revision=session._policy['policy_revision'],
+                    expected_selection_revision=session._policy['selection_revision'])
+                if resolved['policy_id']!=self._policy_id: raise ValueError
+                del resolved
+                registry=build_policy_tool_registry(current_discovery_metadata)
+                if registry!=session._registry: raise ValueError
+                selection=select_policy_tools(registry,[canonical_name],limit=1)
+                definition=selection['definitions'][0]
+                check,result=validate_dependencies(current,operation_id,bindings,proposed_arguments,
+                                                   definition,registry['configuration_token'])
+            except RequestCancelled:
+                raise
+            except Exception:
+                pass  # Keep fixed rejection, never configuration/exception text.
+            finally:
+                if acquired: session._lock.release()
+            self._active(new_work=True)
+            if current!=self.snapshot(): return rejected('stale_request_snapshot')
+            try: record=self._operations.record_dependency_check(operation_id,check)
+            except ValueError: return rejected('dependency_ledger_capacity_or_state_invalid')
+            return dict(result,operation_id=operation_id,validation_revision=record['revision'])
 
     def bind_discovered_execution_target(self, canonical_name, *, expected_snapshot):
         """Bind once after a single completed discovery selection; no authority.

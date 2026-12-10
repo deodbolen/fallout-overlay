@@ -88,10 +88,12 @@ The pointer is an RFC 6901 location relative to the decoded redacted
 are rejected. Every reference must name an already-created preceding operation;
 duplicates, forward references and self-reference are rejected.
 
-This task does not resolve pointers, extract values, bind arguments or mark a
-dependency validated. Records use `not_required` for no dependencies and
-`unvalidated` otherwise. Submission recording with unresolved dependencies is
-deliberately unavailable until a later dependency-validation contract exists.
+Records start with `not_required` for no dependencies and `unvalidated`
+otherwise. The separate II-D deterministic dependency API can now append a
+validated/rejected verdict and provenance receipt. See
+`yes-man-policy-dependencies.md` for the optional embedded-JSON pointer format.
+Unvalidated/rejected dependencies still block submission recording. The ledger
+does not extract values itself or treat validation as execution authorization.
 
 ## Failure, cancellation and limits
 

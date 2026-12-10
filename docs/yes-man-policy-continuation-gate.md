@@ -55,9 +55,11 @@ Skipped/not-attempted predecessors do not grant permission to continue.
 
 A new identity cannot reopen a used reservation. Later operations also require
 dependency scope and validation: an unrelated fresh ID alone is insufficient to
-repeat completed work. II-B dependencies remain `unvalidated`; this task does
-not resolve values or introduce an API claiming validation. Consequently
-dependent continuation remains blocked until that separate contract exists.
+repeat completed work. The II-D dependency resolver can now append validated
+provenance receipts; the gate rechecks their source operation identity, retained
+stage/evidence reference and digest. A model-supplied `validated` assertion is
+not an accepted input. Unvalidated, rejected or stale evidence still blocks.
+This changes only the state contract; executable sequential stages remain disabled.
 
 ## Budgets and single-use semantics
 
