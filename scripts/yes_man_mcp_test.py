@@ -24,6 +24,9 @@ def _initialize(server, channel, discover=False):
         result = transport.initialize(timeout=5)
         outcome = {'ok': True, 'protocol': result['protocolVersion']}
         if discover:
+            # This is the production discovery worker, not an automated test.
+            from yes_man_mcp_definitions import retained_definition, definition_snapshot, MAX_SERVER_BYTES
+            complete=[]; complete_bytes=0; complete_available=True
             tools = []
             names = set()
             cursors = set()
@@ -47,6 +50,14 @@ def _initialize(server, channel, discover=False):
                         raise ValueError
                     names.add(tool['name'])
                     tools.append(definition)
+                    if complete_available:
+                        try:
+                            retained,size=retained_definition(tool)
+                            complete_bytes+=size
+                            if complete_bytes>MAX_SERVER_BYTES: raise ValueError
+                            complete.append(retained)
+                        except Exception:
+                            complete_available=False; complete=[]
                 cursor = listed.get('nextCursor')
                 if cursor is None:
                     break
@@ -56,6 +67,10 @@ def _initialize(server, channel, discover=False):
             else:
                 raise ValueError
             outcome['tools'] = tools
+            if complete_available:
+                try: outcome['complete_definition_snapshot']=definition_snapshot(server,complete)
+                except Exception: complete_available=False
+            outcome['complete_definition_status']='complete' if complete_available else 'unavailable'
     except TimeoutError:
         outcome = {'ok': False, 'error': 'Tool discovery timed out.' if discover else 'Connection test timed out.'}
     except ValueError:
@@ -79,12 +94,29 @@ def _initialize(server, channel, discover=False):
 
 def run_test(server):
     """Run initialization only, without reading tools or persisting changes."""
+    from yes_man_mcp_definitions import invalidate
+    invalidate(server['id'])
     return _run(server)
 
 
 def run_discovery(server, context=None):
     """Initialize and enumerate tools without calling tools or granting access."""
-    return _run(server, discover=True, request_context=context)
+    from yes_man_mcp_definitions import begin_refresh, publish, reject_refresh
+    refresh_id=None
+    try: refresh_id=begin_refresh(server)
+    except Exception: pass
+    outcome=_run(server, discover=True, request_context=context)
+    snapshot=outcome.pop('complete_definition_snapshot',None)
+    try:
+        if (refresh_id is None or outcome.get('ok') is not True or
+                outcome.get('complete_definition_status')!='complete' or
+                (context is not None and context.is_cancelled())): raise ValueError
+        outcome['complete_definition_receipt']=publish(server,refresh_id,snapshot,outcome['tools'])
+        outcome['complete_definition_status']='complete'
+    except Exception:
+        if refresh_id is not None: reject_refresh(server['id'],refresh_id)
+        outcome['complete_definition_status']='unavailable'
+    return outcome
 
 
 def _run(server, discover=False, request_context=None):

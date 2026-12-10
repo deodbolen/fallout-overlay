@@ -1,9 +1,10 @@
 # Administrator-owned MCP operation classification
 
 `scripts/yes_man_mcp_classification.py` provides an isolated configuration
-capability. It is not imported by live routing, discovery, proposal, dispatch,
-authorization or continuation. Standard and Policy execution behavior, including
-the explicit-false sequential guards, remains unchanged.
+capability. Complete-definition discovery reuses its pure digest helper only;
+no live route reads classification storage or applies its labels to dispatch,
+authorization or continuation. The explicit-false sequential guards remain
+unchanged.
 
 ## Configuration
 
@@ -93,11 +94,12 @@ output or server annotations. No continuation gate reads this store yet.
 - Local snapshots are returned as owned copies. Lookup is pure; it requires a
   trusted current server/definition snapshot supplied by its caller. It does not
   perform discovery, connect to servers or transactionally observe MCP config.
-- Existing discovery caching trims descriptions to 4000 characters and drops
-  arbitrary fields/annotations. It cannot establish full-definition continuity
-  for fields it discards. Do not pass reconstructed model definitions or trimmed
-  caches as proof of a complete tools/list snapshot. Full-fidelity, freshness-
-  checked discovery-to-classification integration remains a future task.
+- Model-facing discovery caching trims descriptions to 4000 characters and drops
+  arbitrary fields/annotations. Do not use those summaries as complete evidence.
+  II-G-FIX-05 retains a separate full-definition snapshot; use
+  `require_definition(receipt, tool_name)` from `yes_man_mcp_definitions` to obtain
+  a current owned definition and matching digest. Reading classifications or
+  using their labels during live execution/continuation remains unimplemented.
 - Matching is snapshot-based. Unobserved historical changes cannot be detected;
   an exact previously reviewed definition/connection can match again. Historical
   revocation requires explicit unknown reassignment or a future lifecycle token.

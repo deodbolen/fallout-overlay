@@ -586,6 +586,8 @@ def discover_mcp_tools(nav,server_id):
     if not hasattr(nav,'yes_man_mcp_discovered'): nav.yes_man_mcp_discovered={}
     # Refresh replaces this server's metadata only after successful discovery.
     nav.yes_man_mcp_discovered.pop(server_id,None)
+    from yes_man_mcp_definitions import invalidate
+    invalidate(server_id)
     state={'done':threading.Event(),'result':None,'context':RequestContext()}
     nav.mcp_tool_discovery=state
     def work(server=server,state=state):
@@ -618,6 +620,8 @@ def discover_mcp_tools(nav,server_id):
         nav.yes_man_mcp_discovered[server_id]={
             'connection_identity':_mcp_discovery_identity(server),
             'tools':deepcopy(result['tools'])}
+        if result.get('complete_definition_status')=='complete':
+            nav.yes_man_mcp_discovered[server_id]['complete_definition_receipt']=deepcopy(result['complete_definition_receipt'])
         # Display only names/descriptions. Ignore permission-like fields supplied
         # by the server; grants come exclusively from saved local configuration.
         permissions=server.get('tool_permissions',{})
@@ -723,6 +727,8 @@ def test_mcp_connection(nav,server_id):
     except (OSError,ValueError,TypeError,AttributeError,KeyError,RecursionError):
         nav.message='Could not read the saved MCP server configuration.'
         return
+    from yes_man_mcp_definitions import invalidate
+    invalidate(server_id)
     state={'done':threading.Event(),'result':None}
     nav.mcp_connection_test=state
     def work(server=server,state=state):
@@ -783,6 +789,8 @@ def _start_yes_man_discovery(nav):
     """Discover enabled saved servers off-thread, without granting permissions."""
     previous=getattr(nav,'yes_man_auto_discovery',None)
     if previous is not None: previous['context'].cancel()
+    from yes_man_mcp_definitions import invalidate
+    invalidate()
     state={'context':RequestContext(),'events':queue.SimpleQueue(),'done':threading.Event(),
            'total':0,'completed':0,'failed':0,'finished':False}
     nav.yes_man_auto_discovery=state
@@ -801,6 +809,8 @@ def _start_yes_man_discovery(nav):
                     result=run_discovery(server,context=state['context'])
                     entry=({'connection_identity':_mcp_discovery_identity(server),
                             'tools':deepcopy(result['tools'])} if result.get('ok') is True else None)
+                    if entry is not None and result.get('complete_definition_status')=='complete':
+                        entry['complete_definition_receipt']=deepcopy(result['complete_definition_receipt'])
                 except Exception:
                     entry=None
                 if state['context'].is_cancelled(): break

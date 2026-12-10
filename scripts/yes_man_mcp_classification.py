@@ -2,7 +2,8 @@
 
 Callers must supply exact current server records and complete tools/list tool
 definitions from trusted application discovery, never model-provided objects.
-No production request path imports this isolated configuration capability.
+Production discovery may reuse the pure digest helper; no request path reads
+the classification store or uses its labels for continuation or authorization.
 """
 from copy import deepcopy
 import fcntl

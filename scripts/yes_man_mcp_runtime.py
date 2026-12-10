@@ -352,6 +352,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
                                        authorization['server_id'], authorization['tool_name'], proposed)
         checkpoint()
         mark('execution_submission','transport_initialization_failed')
+        # A new execution connection cannot prove continuity of an older
+        # complete-definition scan. This invalidates metadata only, not grants.
+        from yes_man_mcp_definitions import invalidate
+        invalidate(server['id'])
         transport = create_runtime_transport(server)
         checkpoint()
         if server['transport'] == 'stdio':
