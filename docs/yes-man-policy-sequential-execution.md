@@ -174,3 +174,47 @@ after substituting the real enabled service label and verified schema paths.
 The illustrative paths are not promises about any server's schema. Validate
 denial/cancellation and partial completion separately before using modifying
 workflows. No automated or live validation was performed for II-F, as requested.
+
+## Read-result continuation blocker (II-G-FIX-01)
+
+A confirmed MCP response alone cannot currently qualify an unknown-status read
+result for dependency continuation. The source path explains the observed stop:
+
+- `McpExecutionEvidence._response()` in `yes_man_mcp_outcome.py` records
+  `application_error` only when the remote result contains a Boolean `isError`.
+- `PolicyMcpExecutionPreparation.dispatch()` in
+  `yes_man_policy_mcp_execution.py` validates the result and maps explicit false
+  to `no_mcp_error_reported`, true to `reported_error`, and absent `isError` to
+  `unknown`. A matching response is not promoted to business success.
+- `run_two_policy_operations()` rejects unknown application status before
+  scheduling dependent work. The continuation gate independently requires
+  `no_mcp_error_reported`; dependency `_source()` also requires explicit false
+  in both the retained outcome metadata and decoded result evidence.
+
+The observed phase/reason is consistent with absent `isError`, not a transport
+failure. This inspection did not access the live response, so its actual field
+contents remain unverified.
+
+No trusted read-only classification is available to justify an exception:
+`yes_man_mcp_test.py` discovery retains name, description and input schema only;
+`eligible_tools()` in `yes_man_mcp_runtime.py` whitelists those fields plus exact
+server identity and saved permissions. The Policy registry likewise contains
+canonical identity, description and schema. Saved permission validation permits
+only tool name, enabled and approval fields, none of which establish read-only
+semantics. Model claims, names, descriptions, argument schemas and Always Allow
+are not read-only authority. Forwarding a server-supplied annotation alone would
+not establish application trust either.
+
+Therefore no executable continuation change is made. A future change needs an
+application-trusted, exact-tool read classification with defined provenance,
+freshness and request/snapshot binding, carried through preparation, retained
+outcome, ledger, gate and dependency validation. Any read exception must still
+require a confirmed valid result, complete validated evidence and exact
+dependency provenance, reject explicit errors and uncertainty, and never imply
+business success. Unknown classifications must remain blocked; write outcomes
+must retain the stricter existing requirements. Do not default missing
+`isError` to false globally or infer reads from tool names.
+
+This task changes documentation only. Execution, authorization, budgets,
+cancellation and replay guards are unchanged. No tests, checks or live calls
+were performed.
