@@ -8,16 +8,34 @@ from chat_markdown import safe_text
 from terminal_text import write_all
 
 
+def _combined_body(record,formatted=False):
+    metadata={key:record[key] for key in
+              ('id','timestamp','interaction_id','number','stage','method','endpoint',
+               'http_status','duration_seconds','state','response_complete')}
+    metadata.update(request_bytes=len(record['request']),response_bytes=len(record['response']))
+    sections=[b'========== METADATA ==========\n'+
+              json.dumps(metadata,ensure_ascii=False,indent=2).encode('utf-8')]
+    for side in ('request','response'):
+        body=record[side]
+        if formatted:
+            try: body=json.dumps(json.loads(body),ensure_ascii=False,indent=2).encode('utf-8')
+            except (ValueError,UnicodeError,RecursionError): pass
+        sections.append(('========== '+side.upper()+' BODY ==========\n').encode('ascii')+body)
+    return b'\n\n'.join(sections)
+
+
 def _body_view(nav,record,side):
     from yes_man_ui import wrap_chat_line
-    body=record[side]
+    body=_combined_body(record) if side=='combined' else record[side]
     formatted=False; offset=0; width=None; lines=[]; notice=''
     while True:
         height,current_width=nav.screen.getmaxyx()
         if width!=current_width:
             width=current_width
             text=body.decode('utf-8',errors='backslashreplace')
-            if formatted:
+            if formatted and side=='combined':
+                text=_combined_body(record,formatted=True).decode('utf-8',errors='backslashreplace')
+            elif formatted:
                 try: text=json.dumps(json.loads(body),ensure_ascii=False,indent=2)
                 except (ValueError,UnicodeError,RecursionError):
                     notice='Not a complete JSON document; showing original text (including any stream events).'
@@ -28,7 +46,7 @@ def _body_view(nav,record,side):
         nav.draw('PROMPT DEBUGGER // '+side.upper()+' // '+('FORMATTED' if formatted else 'RAW'),
                  lines,offset,highlight=False,
                  detail=notice or ('Exact bytes retained in memory. Copy sends the full original payload. '+
-                     ('Capture is incomplete.' if side=='response' and not record['response_complete'] else '')),
+                     ('Capture is incomplete.' if side in ('response','combined') and not record['response_complete'] else '')),
                  footer='R: Raw   F: Formatted JSON   C: Copy original   Up/Down/PgUp/PgDn   Esc: Back')
         key=nav.menu_key()
         if key in ('\x1b','\x1d','\n','\r',curses.KEY_ENTER): return
@@ -59,16 +77,16 @@ def _request_view(nav,record):
               'Request bytes: '+str(len(record['request']))+'   Response bytes: '+str(len(record['response']))]
     while True:
         choice=nav.menu('PROMPT DEBUGGER // REQUEST '+str(record['number']),
-                        ['Request body','Response body','Metadata','Back'],
+                        ['Complete capture (copy all)','Request body','Response body','Metadata','Back'],
                         detail=record['timestamp']+' // '+record['state'])
-        if choice is None or choice==3: return
-        if choice==2:
+        if choice is None or choice==4: return
+        if choice==3:
             from yes_man_ui import wrap_chat_line
             width=max(1,nav.screen.getmaxyx()[1]-2)
             lines=[part for line in metadata for part in wrap_chat_line(safe_text(line),width)]
             nav.menu('PROMPT DEBUGGER // METADATA',lines+['Back'])
             continue
-        _body_view(nav,record,'request' if choice==0 else 'response')
+        _body_view(nav,record,('combined','request','response')[choice])
 
 
 def _browse(nav):
