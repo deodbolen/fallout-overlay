@@ -88,7 +88,7 @@ class YesManTests(unittest.TestCase):
     def test_gui_exit_does_not_require_terminal_input(self):
         import yes_man_ui
         nav=self.chat_navigator()
-        def draw(*args):
+        def draw(*args, thinking_context=None):
             yes_man_ui._exit_requested.set()
             return 0,10
         try:
