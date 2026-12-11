@@ -80,8 +80,9 @@ connection. No metadata retry, model retry or execution replay is introduced.
 
 ## Unchanged blockers and limitations
 
-- Omitted isError still fails the existing explicit-false application-status
-  and dependency guards. A read_only label does not relax them in this task.
+- II-G-FIX-08 adds the narrowly verified read_only omitted-isError path; see
+  `yes-man-policy-continuation-eligibility.md` for its complete conditions.
+  Modifying sources still require explicit false; a label alone is insufficient.
 - Unknown labels never become read_only. Labels do not establish business
   success, authorize an invocation or release an unresolved-execution guard.
 - Full-definition/runtime verification limits remain 64 KiB per definition,

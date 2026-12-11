@@ -263,14 +263,21 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
             if execution['status']=='error' or execution['execution_certainty']=='uncertain_send': return stopped()
             state.complete_stage(stage_id,{'mcp_outcomes':[safe]})
             state.transition_operation(identity,'complete',{'outcome_index':0},expected_snapshot=state.snapshot())
-            if (safe['status']!='success' or safe['application_status']!='no_mcp_error_reported' or
-                    safe['application_error'] is not False):
+            if (safe['status']!='success' or safe['application_status']=='reported_error' or
+                    safe['application_error'] is True):
                 reason=('authorization_denied' if safe['status']=='denied' else
                         'mcp_reported_error' if safe['application_status']=='reported_error' else
                         'application_status_unknown')
                 mark('dispatcher_response',reason); return stopped()
-            if index==0 and safe['model_evidence']['completeness']!='complete':
-                mark('dependency_validation','source_evidence_unavailable'); return stopped()
+            explicit_result=(safe['application_status']=='no_mcp_error_reported' and
+                             safe['application_error'] is False)
+            if index==0 or not explicit_result:
+                from yes_man_policy_source_eligibility import current_source_eligibility
+                snapshot=state.snapshot()
+                source=next(row for row in operation_heads(snapshot) if row['operation_id']==identity)
+                eligibility=current_source_eligibility(snapshot,source)
+                if not eligibility['eligible']:
+                    mark('dependency_validation',eligibility['reason']); return stopped()
             mark('answer_continuation','reasoning_continuation_rejected')
             reasoning_stage=continuation.reserve({'request_id':state.snapshot()['request_id'],'stage_id':stage_id,
                                                   'decision':'need_reasoning','operation_id':identity})

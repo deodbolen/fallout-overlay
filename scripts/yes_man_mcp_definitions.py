@@ -171,3 +171,21 @@ def claim_runtime_definition(server,tool_name,receipt):
                     'definition_digest':record['definition_digest']}
     except Exception:
         raise ValueError(_ERROR) from None
+
+
+def current_definition(server_id,tool_name):
+    """Trusted local freshness recheck by the exact original identity pair.
+
+    A newer complete scan may reobserve the same digest. Pending/invalidated
+    scans do not qualify; this never reconnects or upgrades an old receipt.
+    """
+    try:
+        with _lock:
+            entry=_entries.get(server_id)
+            if entry is None or entry['status']!='complete': raise ValueError
+            snapshot=entry['snapshot']
+            receipt={'server_id':snapshot['server_id'],'connection_identity':snapshot['connection_identity'],
+                     'refresh_id':entry['refresh_id'],'capture_id':snapshot['capture_id']}
+            return require_definition(receipt,tool_name)
+    except Exception:
+        raise ValueError(_ERROR) from None

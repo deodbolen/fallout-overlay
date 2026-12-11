@@ -3,8 +3,9 @@
 `scripts/yes_man_mcp_classification.py` provides an isolated configuration
 capability. Complete-definition discovery reuses its pure digest helper only;
 II-G-FIX-07 reads classification storage at verified sequential runtime boundaries
-as evidence only. Labels do not control dispatch authorization or continuation.
-The explicit-false sequential guards remain unchanged. See
+as evidence. Labels never authorize dispatch. II-G-FIX-08 requires verified labels
+as one of the conditions for dependent continuation; see
+`yes-man-policy-continuation-eligibility.md`. See
 `yes-man-mcp-live-classification.md` for administrator commands and live binding.
 
 ## Configuration
@@ -100,7 +101,7 @@ output or server annotations. No continuation gate reads this store yet.
   II-G-FIX-05 retains a separate full-definition snapshot; use
   `require_definition(receipt, tool_name)` from `yes_man_mcp_definitions` to obtain
   a current owned definition and matching digest. Reading classifications or
-  applying their labels to continuation eligibility remains unimplemented.
+  using their labels alone as continuation authority remains prohibited.
 - Matching is snapshot-based. Unobserved historical changes cannot be detected;
   an exact previously reviewed definition/connection can match again. Historical
   revocation requires explicit unknown reassignment or a future lifecycle token.

@@ -71,8 +71,7 @@ def _source(snapshot,dependent,source_id):
     if (source is None or source['request_id']!=snapshot['request_id'] or
             source['sequence']>=dependent['sequence']): _reject('source_owner_or_order_invalid')
     if (source['state']!='completed' or source['completion_state']!='success' or source['outcome_unresolved'] or
-            source['execution_certainty']!='confirmed_response' or source['response_kind']!='result' or
-            source['application_error'] is not False or source['application_status']!='no_mcp_error_reported'):
+            source['execution_certainty']!='confirmed_response' or source['response_kind']!='result'):
         _reject('source_observation_not_established')
     ref=source['evidence_ref']; outcome_ref=source['outcome_ref']
     if (source['evidence_state']!='complete' or type(ref) is not dict or
@@ -97,9 +96,9 @@ def _source(snapshot,dependent,source_id):
     evidence=checked_result_evidence(call['model_evidence'])
     if evidence['completeness']!='complete' or not evidence['result_present'] or evidence['result_json'] is None:
         _reject('source_evidence_unavailable')
-    payload=_parse(evidence['result_json'])
-    if payload.get('isError') is not False:
-        _reject('source_observation_not_established')
+    from yes_man_policy_source_eligibility import source_eligibility
+    eligibility=source_eligibility(snapshot,source)
+    if not eligibility['eligible']: _reject(eligibility['reason'])
     return source,evidence
 
 
@@ -178,6 +177,10 @@ def validate_dependencies(snapshot,operation_id,bindings,arguments,definition,co
                 'source_evidence_sha256':_digest(evidence),'reference':deepcopy(dependency),
                 'argument_pointer':binding['argument_pointer'],'value_sha256':_digest(value),
                 'observation':'returned_value','domain_success_verified':False}
+            from yes_man_policy_source_eligibility import source_eligibility
+            eligibility=source_eligibility(snapshot,source)
+            if not eligibility['eligible']: _reject(eligibility['reason'])
+            reference['source_eligibility_sha256']=eligibility['eligibility_sha256']
             provenance.append(reference)
             projection.append({'source_operation_id':source_id,'reference':deepcopy(dependency),
                                'argument_pointer':binding['argument_pointer'],'value':deepcopy(value),
@@ -222,6 +225,10 @@ def checked_dependency_receipt(snapshot,operation):
             source,evidence=_source(snapshot,operation,dependency['operation_id'])
             if (source['revision']!=binding['source_revision'] or source['evidence_ref']!=binding['source_evidence_ref'] or
                     _digest(evidence)!=binding['source_evidence_sha256']): return False
+            from yes_man_policy_source_eligibility import source_eligibility
+            eligibility=source_eligibility(snapshot,source)
+            if (not eligibility['eligible'] or
+                    binding.get('source_eligibility_sha256')!=eligibility['eligibility_sha256']): return False
         return True
     except Exception:
         return False

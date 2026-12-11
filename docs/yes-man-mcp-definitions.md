@@ -86,9 +86,10 @@ Every future consumer must independently recheck current permissions.
 
 ## Remaining boundaries
 
-Classification is not read or integrated into continuation. The current
-explicit-false status/dependency guards are unchanged. No tools, approvals or
-model requests are added by retention.
+Retention itself grants no continuation. II-G-FIX-08 uses verified classifications
+and complete definitions as part of its narrow source-eligibility contract; see
+`yes-man-policy-continuation-eligibility.md`. No tools, approvals or model requests
+are added by retention.
 
 Freshness is local snapshot/refresh evidence, not proof that a remote server
 never changed since tools/list. No list-change subscription, persistent runtime
@@ -106,7 +107,7 @@ claims the old receipt, scans complete definitions on the initialized runtime
 transport and requires exact digest/generation matching before tools/call.
 II-G-FIX-07 opts sequential callers into it and retains administrator
 classification as evidence; see `yes-man-mcp-live-classification.md`.
-Classification-based continuation eligibility remains disabled.
+II-G-FIX-08 adds the bounded read-only continuation conditions documented above.
 
 No tests, checks, syntax validation, launches, live discovery or test-file
 changes were performed. Independent validation remains required.

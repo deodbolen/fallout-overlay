@@ -5,8 +5,8 @@ optional application-owned `definition_receipt`. A caller must obtain it from
 successful complete-definition discovery, not reconstruct it from a model tool
 schema. II-G-FIX-07 enables this option for the explicit sequential Policy path
 and retains administrator classifications as operation evidence. Standard and
-single-operation callers keep their default path. Continuation eligibility is
-unchanged; see `yes-man-mcp-live-classification.md`.
+single-operation callers keep their default path. II-G-FIX-08 adds the narrow
+source-eligibility contract in `yes-man-policy-continuation-eligibility.md`.
 
 This is a bounded verification capability on the existing dispatcher, not a
 second dispatcher or approval mechanism. Trusted future application callers can
@@ -78,8 +78,9 @@ never a reusable permission or a live-connection proof.
 Sequential Policy preparation now opts into this boundary and retains
 definition_verification through stage/ledger references. Only its request-local
 receipt advances to a verified runtime successor. Single-operation callers do
-not opt in. Classification is read as evidence only; no continuation guard has
-been weakened.
+not opt in. Classification alone is not authority. II-G-FIX-08 uses verified
+classification, current definitions and complete protocol/result evidence for
+its bounded read-only continuation exception.
 
 The verification establishes equal observed definitions immediately before a
 guarded operation; it is not an atomic remote transaction. MCP offers no generic

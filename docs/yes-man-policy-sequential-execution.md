@@ -1,5 +1,9 @@
 # Explicit two-operation Policy execution (II-E)
 
+For the current source-result continuation rules after II-G-FIX-08, see
+`yes-man-policy-continuation-eligibility.md`. Its verified read-only exception
+supersedes the historical blanket omitted-isError stops recorded below.
+
 Disabled by default. This path requires BOTH process opt-in and an explicit
 current-user two-step plan. Ordinary natural-language and canonical single-tool
 commands keep their existing route and limits. No autonomous plan generation,

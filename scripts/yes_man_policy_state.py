@@ -118,6 +118,20 @@ class PolicyRequestState:
                 return {'decision':'stop_invalid','reason':'stale_request_snapshot'}
             decision=decide_continuation(current,operation_id,now=time.monotonic())
             if decision['decision']=='continue':
+                from yes_man_policy_continuation_gate import operation_heads
+                from yes_man_policy_source_eligibility import current_source_eligibility
+                heads=operation_heads(current)
+                proposed=next((row for row in heads if row['operation_id']==operation_id),None)
+                if proposed is not None:
+                    for source in heads:
+                        if source['sequence']>=proposed['sequence'] or source['state']!='completed': continue
+                        eligibility=current_source_eligibility(current,source)
+                        if not eligibility['eligible']:
+                            decision={'decision':'stop_evidence_unavailable','reason':eligibility['reason']}
+                            if self._continuation_contract is not None:
+                                self._continuation_contract['terminal_decision']=deepcopy(decision)
+                            return decision
+            if decision['decision']=='continue':
                 try:
                     self._active(new_work=True)
                     record=self._operations.reserve_continuation(operation_id,OPERATION_COST)
@@ -223,6 +237,14 @@ class PolicyRequestState:
                 if registry!=session._registry: raise ValueError
                 selection=select_policy_tools(registry,[canonical_name],limit=1)
                 definition=selection['definitions'][0]
+                from yes_man_policy_source_eligibility import current_source_eligibility
+                for dependency in operation['dependencies']:
+                    source=next(row for row in operation_heads(current) if row['operation_id']==dependency['operation_id'])
+                    eligibility=current_source_eligibility(current,source)
+                    if not eligibility['eligible']:
+                        check={'status':'rejected','reason':eligibility['reason'],'proof':None}
+                        result=rejected(eligibility['reason'])
+                        raise ValueError
                 check,result=validate_dependencies(current,operation_id,bindings,proposed_arguments,
                                                    definition,registry['configuration_token'])
             except RequestCancelled:
@@ -280,6 +302,11 @@ class PolicyRequestState:
                     operation['continuation_reservation'] is None):
                 raise ValueError('Sequential dispatch ownership is invalid.')
             if operation['dependencies']:
+                from yes_man_policy_source_eligibility import current_source_eligibility
+                for dependency in operation['dependencies']:
+                    source=next(row for row in operation_heads(snapshot) if row['operation_id']==dependency['operation_id'])
+                    if not current_source_eligibility(snapshot,source)['eligible']:
+                        raise ValueError('Sequential source definition or classification is unavailable.')
                 if operation['dependency_validation']!='validated' or not checked_dependency_receipt(snapshot,operation):
                     raise ValueError('Sequential dependencies are not validated.')
                 proof=operation['dependency_check']['proof']
@@ -289,6 +316,7 @@ class PolicyRequestState:
                     raise ValueError('Sequential preparation differs from validated dependencies.')
             elif operation['sequence']!=1 or operation['dependency_validation']!='not_required':
                 raise ValueError('A later operation requires validated dependencies.')
+            self._active(new_work=True)
 
     def retain_sequence_outcome(self,outcome):
         """One immutable coordinator observation, even after request termination.

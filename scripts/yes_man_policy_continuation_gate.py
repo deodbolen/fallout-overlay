@@ -63,8 +63,6 @@ def decide_continuation(snapshot,operation_id,*,now):
             if previous['state']!='completed': return decision('stop_invalid','preceding_operation_not_completed')
             if previous['execution_certainty']!='confirmed_response':
                 return decision('stop_uncertain','preceding_response_unconfirmed')
-            if previous['application_status']!='no_mcp_error_reported':
-                return decision('stop_evidence_unavailable','application_success_unknown')
             if previous['evidence_state']!='complete' or previous['evidence_ref'] is None:
                 return decision('stop_evidence_unavailable','preceding_evidence_incomplete')
             # Recheck the referenced retained stage rather than trusting only
@@ -81,6 +79,10 @@ def decide_continuation(snapshot,operation_id,*,now):
             from yes_man_policy_result_evidence import checked_result_evidence
             if checked_result_evidence(call[ref['field']])['completeness']!='complete':
                 return decision('stop_evidence_unavailable','preceding_evidence_incomplete')
+            from yes_man_policy_source_eligibility import source_eligibility
+            eligibility=source_eligibility(snapshot,previous)
+            if not eligibility['eligible']:
+                return decision('stop_evidence_unavailable',eligibility['reason'])
         dependencies=proposed['dependencies']
         if preceding and not dependencies:
             # A fresh ID alone cannot justify repeating a completed operation.
