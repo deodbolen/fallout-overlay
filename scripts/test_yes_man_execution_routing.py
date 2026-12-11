@@ -140,8 +140,8 @@ class ExecutionRoutingTests(unittest.TestCase):
     def test_saved_change_before_and_during_worker_cannot_redirect_bound_standard(self):
         original_begin = ui._begin_request
         bound = []
-        def begin(nav):
-            result = original_begin(nav)
+        def begin(nav, *, expected_mode=None):
+            result = original_begin(nav, expected_mode=expected_mode)
             bound.append(result[2])
             store.save({'execution_mode': 'policy'})
             return result
@@ -182,8 +182,8 @@ class ExecutionRoutingTests(unittest.TestCase):
     def test_live_policy_skips_standard_mcp_capability_preparation(self):
         store.save({'execution_mode': 'policy'})
         original = ui._begin_request
-        def begin(nav):
-            binding = original(nav)
+        def begin(nav, *, expected_mode=None):
+            binding = original(nav, expected_mode=expected_mode)
             nav.yes_man_mcp_discovered = {'s': {'tools': [], 'connection_identity': 'unused'}}
             return binding
         with patch.object(ui, '_begin_request', side_effect=begin), \
