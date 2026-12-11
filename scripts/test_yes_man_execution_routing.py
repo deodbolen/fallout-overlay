@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import yes_man_execution as execution
 import yes_man_execution_mode_store as store
@@ -55,10 +55,24 @@ class ExecutionRoutingTests(unittest.TestCase):
         policy.assert_not_called()
         load.assert_not_called()
 
-    def test_policy_unavailable_never_uses_standard_or_tools(self):
+    def test_policy_success_uses_bound_policy_route_without_standard_or_tools(self):
+        context = RequestContext('policy')
+        config = {}; messages = [{'role': 'user', 'content': 'Hello'}]
+        with patch('yes_man.reply') as reply, \
+                patch.object(execution, 'policy_reply', return_value='Policy answer') as policy, \
+                patch.object(store, 'load') as load, \
+                patch('yes_man_mcp_runtime.coordinate_tool_invocation') as dispatch:
+            self.assertEqual(execution.execute_request(config, messages, context=context), 'Policy answer')
+        policy.assert_called_once_with(config, messages, context=context)
+        self.assertIs(policy.call_args.kwargs['context'], context)
+        reply.assert_not_called()
+        dispatch.assert_not_called()
+        load.assert_not_called()
+
+    def test_policy_rejects_standard_tool_capabilities_without_execution(self):
         handler = Mock()
         with patch('yes_man.reply') as reply:
-            with self.assertRaisesRegex(ValueError, '^Policy Mode is not yet available for execution.$'):
+            with self.assertRaisesRegex(ValueError, '^Policy read-only chat does not support tool capabilities.$'):
                 execution.execute_request({'api_key': 'test-private'}, [], context=RequestContext('policy'),
                                           mcp_response_handler=handler, manual_mcp_call={'ignored': True})
         reply.assert_not_called()
@@ -106,11 +120,18 @@ class ExecutionRoutingTests(unittest.TestCase):
                 with self.assertRaises(ValueError): execution.execute_request({}, [], context=context)
         reply.assert_not_called()
 
-    def test_live_legacy_request_loads_mode_once_and_preserves_standard_reply(self):
-        with patch.object(store, 'load', wraps=store.load) as load:
+    def test_live_legacy_request_reads_entry_and_submission_not_during_execution(self):
+        def route(config, messages, *, context, **kwargs):
+            self.assertEqual(load.call_count, 2)
+            with patch.object(store, 'load', side_effect=AssertionError('Execution must use its bound context.')) as during:
+                result = execution.execute_request(config, messages, context=context, **kwargs)
+                during.assert_not_called()
+            return result
+        with patch.object(store, 'load', wraps=store.load) as load, \
+                patch.object(ui, 'execute_request', side_effect=route):
             nav, _, contexts, calls = thinking.ThinkingIndicatorTests().run_chat(
                 ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
-        load.assert_called_once_with()
+        self.assertEqual(load.call_args_list, [call(), call()])
         self.assertEqual(calls, 1)
         self.assertEqual(contexts[0].execution_mode, 'standard')
         self.assertEqual(nav.yes_man_messages[-1]['content'], 'New answer')
@@ -129,14 +150,18 @@ class ExecutionRoutingTests(unittest.TestCase):
             self.assertEqual(context.execution_mode, 'standard')
             store.save({'execution_mode': 'standard'})
             store.save({'execution_mode': 'policy'})
-            return execution.execute_request(config, messages, context=context, **kwargs)
+            self.assertEqual(load.call_count, 2)
+            with patch.object(store, 'load', side_effect=AssertionError('Execution must not reread saved mode.')) as during:
+                result = execution.execute_request(config, messages, context=context, **kwargs)
+                during.assert_not_called()
+            return result
         with patch.object(ui, '_begin_request', side_effect=begin), \
                 patch.object(ui, 'execute_request', side_effect=route), \
                 patch.object(store, 'load', wraps=store.load) as load, \
                 patch.object(execution, 'policy_reply') as policy:
             nav, _, _, calls = thinking.ThinkingIndicatorTests().run_chat(
                 ['h', 'i', '\n', 'finish', '\x00', '\x1b'], 'Standard answer')
-        self.assertEqual(load.call_count, 1)
+        self.assertEqual(load.call_args_list, [call(), call()])
         self.assertEqual(calls, 1)
         policy.assert_not_called()
         self.assertEqual(nav.yes_man_messages[-1]['content'], 'Standard answer')
@@ -144,8 +169,10 @@ class ExecutionRoutingTests(unittest.TestCase):
 
     def test_policy_error_can_switch_back_to_standard_without_restart(self):
         store.save({'execution_mode': 'policy'})
-        nav, _, _, calls = thinking.ThinkingIndicatorTests().run_chat(
-            ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
+        with patch.object(execution, 'policy_reply', side_effect=ValueError('Controlled Policy failure')) as policy:
+            nav, _, _, calls = thinking.ThinkingIndicatorTests().run_chat(
+                ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
+        policy.assert_called_once()
         self.assertEqual(calls, 0)
         nav.menu = Mock(return_value=0)
         ui.configure_execution_mode(nav)
@@ -160,13 +187,16 @@ class ExecutionRoutingTests(unittest.TestCase):
             nav.yes_man_mcp_discovered = {'s': {'tools': [], 'connection_identity': 'unused'}}
             return binding
         with patch.object(ui, '_begin_request', side_effect=begin), \
-                patch('embedded_client.request') as ipc, patch('mcp_servers.load') as servers:
+                patch('embedded_client.request') as ipc, patch('mcp_servers.load') as servers, \
+                patch.object(execution, 'policy_reply', side_effect=ValueError('Controlled Policy failure')) as policy:
             nav, _, _, calls = thinking.ThinkingIndicatorTests().run_chat(
                 ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
         ipc.assert_not_called()
         servers.assert_not_called()
+        policy.assert_called_once()
+        self.assertEqual(policy.call_args.kwargs['context'].execution_mode, 'policy')
         self.assertEqual(calls, 0)
-        self.assertIn({'role': 'error', 'content': execution.POLICY_UNAVAILABLE}, nav.yes_man_display_messages)
+        self.assertIn({'role': 'error', 'content': 'Controlled Policy failure'}, nav.yes_man_display_messages)
 
     def test_completed_model_does_not_clear_uncertain_mcp_cleanup(self):
         nav, _ = delivery.DeliveryReportingTests().run_chat({'ok': False})

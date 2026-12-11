@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import yes_man_execution_mode_store as store
+import yes_man_execution as execution
 import yes_man_ui as ui
 import test_yes_man_thinking as thinking
 import test_yes_man_delivery_reporting as delivery
@@ -73,11 +74,14 @@ class ExecutionModeUITests(unittest.TestCase):
 
     def test_policy_chat_never_enters_standard_pipeline(self):
         store.save({'execution_mode': 'policy'})
-        nav, frames, contexts, calls = thinking.ThinkingIndicatorTests().run_chat(
-            ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
+        with patch.object(execution, 'policy_reply', return_value='Controlled Policy answer') as policy:
+            nav, frames, contexts, calls = thinking.ThinkingIndicatorTests().run_chat(
+                ['h', 'i', '\n', 'finish', '\x00', '\x1b'])
+        policy.assert_called_once()
         self.assertEqual(calls, 0)
         self.assertEqual(contexts[0].execution_mode, 'policy')
-        self.assertIn({'role': 'error', 'content': ui.POLICY_UNAVAILABLE}, frames[-1]['messages'])
+        self.assertIs(policy.call_args.kwargs['context'], contexts[0])
+        self.assertIn({'role': 'assistant', 'content': 'Controlled Policy answer'}, frames[-1]['messages'])
         self.assertFalse(ui._execution_state(nav)['active'])
 
     def test_active_switch_is_rejected_before_menu_and_again_before_save(self):
@@ -103,11 +107,27 @@ class ExecutionModeUITests(unittest.TestCase):
         state['active'].discard(token)
 
     def test_invalid_mode_at_submission_preserves_draft_and_history(self):
-        with patch.object(store, 'load', side_effect=ValueError('private configuration')):
+        with patch.object(store, 'load', side_effect=[{'execution_mode': 'standard'},
+                                                    ValueError('private configuration')]) as load:
             nav, frames, _, calls = thinking.ThinkingIndicatorTests().run_chat(['h', 'i', '\n', '\x1b'])
+        self.assertEqual(load.call_count, 2)
         self.assertEqual(calls, 0)
         self.assertEqual(len(nav.yes_man_messages), 2)
         self.assertEqual(ui.MODE_CONFIGURATION_ERROR, frames[-1]['status'])
+        self.assertFalse(ui._execution_state(nav)['active'])
+
+    def test_invalid_mode_at_chat_entry_stops_before_rendering_or_submission(self):
+        with patch.object(store, 'load', side_effect=ValueError('private configuration')) as load, \
+                patch.object(ui, '_begin_request') as begin:
+            nav, frames, contexts, calls = thinking.ThinkingIndicatorTests().run_chat([])
+        load.assert_called_once_with()
+        begin.assert_not_called()
+        self.assertEqual(frames, [])
+        self.assertEqual(contexts, [])
+        self.assertEqual(calls, 0)
+        self.assertEqual(len(nav.yes_man_messages), 2)
+        self.assertEqual(nav.message, ui.MODE_CONFIGURATION_ERROR)
+        self.assertNotIn('private', nav.message)
         self.assertFalse(ui._execution_state(nav)['active'])
 
     def test_settings_entry_preserves_connection_and_profile_actions(self):
@@ -120,8 +140,8 @@ class ExecutionModeUITests(unittest.TestCase):
         nav.screen.getmaxyx.return_value = (40, 140)
         with patch('crt_settings.running', return_value=False):
             page, _, labels, actions = nav.rows()
-        self.assertEqual(labels, ['Connection settings', 'Select LLM profile', 'Yes Man execution mode'])
-        self.assertEqual(actions, [11, 15, 18])
+        self.assertEqual(labels, ['Connection settings', 'Select LLM profile', 'Yes Man execution mode', 'LLM Policies'])
+        self.assertEqual(actions, [11, 15, 18, 19])
         with patch.object(ui, 'configure_execution_mode') as modes:
             nav.activate(page, 2, actions)
         modes.assert_called_once_with(nav)
@@ -180,15 +200,19 @@ class ExecutionModeUITests(unittest.TestCase):
 
     def test_yes_man_menu_keeps_profile_selection_and_adds_mode(self):
         nav = self.nav()
-        nav.menu.side_effect = [2, 3, 4]
+        nav.menu.side_effect = [2, 3, 4, 5]
         context = ui.RequestContext()
         with patch.object(ui, '_start_yes_man_discovery', return_value={'context': context}), \
                 patch.object(ui, '_collect_yes_man_discovery'), patch.object(ui, 'select_profile') as profiles, \
-                patch.object(ui, 'configure_execution_mode') as modes:
+                patch.object(ui, 'configure_execution_mode') as modes, \
+                patch('yes_man_prompt_debugger_ui.run') as debugger:
             ui.run(nav)
         profiles.assert_called_once_with(nav)
         modes.assert_called_once_with(nav)
-        self.assertEqual(nav.menu.call_args.args[1][-2:], ['Execution mode', 'Back'])
+        debugger.assert_called_once_with(nav)
+        self.assertEqual(nav.menu.call_count, 4)
+        self.assertEqual(nav.menu.call_args.args[1],
+                         ['Chat', 'New conversation', 'Select LLM profile', 'Execution mode', 'Prompt Debugger', 'Back'])
         self.assertTrue(context.is_cancelled())
 
 
