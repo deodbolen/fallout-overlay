@@ -31,6 +31,7 @@ _exit_requested=threading.Event()
 _exit_handler_installed=False
 MODE_CONFIGURATION_ERROR='Execution-mode configuration is invalid or unreadable. No request was started.'
 MODE_BUSY='Cannot change execution mode while a Yes Man request is active.'
+MODE_CHANGED='Execution mode changed while Yes Man was open. Reopen Yes Man before sending.'
 MODE_UNCERTAIN='Cannot change execution mode: MCP cleanup is unconfirmed. Restart Fallout Overlay before changing modes.'
 
 
@@ -43,12 +44,15 @@ def _execution_state(nav):
     return state
 
 
-def _begin_request(nav):
-    """Resolve storage exactly once at submission and bind the worker context."""
+def _begin_request(nav, *, expected_mode=None):
+    """Resolve and optionally compare the submission mode before binding work."""
     state=_execution_state(nav)
     with state['lock']:
-        try: context=RequestContext(execution_mode.resolve_mode(execution_mode_store.load()))
+        try: mode=execution_mode.resolve_mode(execution_mode_store.load())
         except (OSError,ValueError): raise ValueError(MODE_CONFIGURATION_ERROR) from None
+        if expected_mode is not None and mode!=execution_mode.validate_mode(expected_mode):
+            raise ValueError(MODE_CHANGED)
+        context=RequestContext(mode)
         token=object()
         state['active'].add(token)
     return state,token,context
@@ -1265,8 +1269,9 @@ def _inspect_policy_original(nav,transcript):
 
 
 def chat(nav):
-    try: policy_chat=execution_mode.resolve_mode(execution_mode_store.load())==execution_mode.POLICY
+    try: chat_entry_mode=execution_mode.resolve_mode(execution_mode_store.load())
     except (OSError,ValueError): nav.message=MODE_CONFIGURATION_ERROR; return
+    policy_chat=chat_entry_mode==execution_mode.POLICY
     if policy_chat:
         config={}
     else:
@@ -1427,7 +1432,7 @@ def chat(nav):
                 value=field.value.strip()
                 if not value and selected_tool is not None: value='Run '+tool_label
                 if not value: continue
-                try: mode_state,mode_token,request_context=_begin_request(nav)
+                try: mode_state,mode_token,request_context=_begin_request(nav,expected_mode=chat_entry_mode)
                 except ValueError as error: status=str(error); continue
                 manual=deepcopy(selected_tool)
                 if manual is not None: value+='\n[Selected tool: '+tool_label+']'
