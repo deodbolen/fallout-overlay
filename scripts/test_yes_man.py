@@ -1,4 +1,5 @@
 import json
+import queue
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,7 +54,9 @@ class YesManTests(unittest.TestCase):
     def test_gui_chat_exit_without_waiting_for_server(self):
         import yes_man_ui
         nav=Mock(); nav.yes_man_messages=[]
-        with patch('yes_man.settings',return_value=self.config()), \
+        nav.yes_man_sequence_reports=queue.SimpleQueue()
+        with patch.object(yes_man_ui.execution_mode_store,'load',return_value={'execution_mode':'standard'}), \
+             patch('yes_man.settings',return_value=self.config()), \
              patch('yes_man_ui.portrait',return_value=True) as portrait, \
              patch('yes_man_ui.cursor'), \
              patch('yes_man_ui.chat_panel',return_value=(0,10)), \
@@ -67,11 +70,13 @@ class YesManTests(unittest.TestCase):
     def test_gui_exit_does_not_require_terminal_input(self):
         import yes_man_ui
         nav=Mock(); nav.yes_man_messages=[]
+        nav.yes_man_sequence_reports=queue.SimpleQueue()
         def draw(*args):
             yes_man_ui._exit_requested.set()
             return 0,10
         try:
-            with patch('yes_man.settings',return_value=self.config()), \
+            with patch.object(yes_man_ui.execution_mode_store,'load',return_value={'execution_mode':'standard'}), \
+                 patch('yes_man.settings',return_value=self.config()), \
                  patch('yes_man_ui.portrait',return_value=True) as portrait, \
                  patch('yes_man_ui.cursor'), \
                  patch('yes_man_ui.chat_panel',side_effect=draw), \
@@ -167,10 +172,12 @@ class YesManTests(unittest.TestCase):
     def test_chat_types_directly_and_enter_sends(self):
         import yes_man_ui
         nav=Mock(); nav.yes_man_messages=[]
+        nav.yes_man_sequence_reports=queue.SimpleQueue()
         class ImmediateThread:
             def __init__(self,target,**kwargs): self.target=target
             def start(self): self.target()
-        with patch('yes_man.settings',return_value=self.config()), \
+        with patch.object(yes_man_ui.execution_mode_store,'load',return_value={'execution_mode':'standard'}), \
+             patch('yes_man.settings',return_value=self.config()), \
              patch('yes_man.reply',return_value='Hello!') as reply, \
              patch('yes_man_ui.portrait',return_value=True), \
              patch('yes_man_ui.cursor'), \
