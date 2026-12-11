@@ -88,9 +88,12 @@ permission/approval decision for that invocation.
 No business status is upgraded. mcp_status.business_outcome stays unverified;
 dependency proofs retain domain_success_verified false. Original results, flag
 presence, denials, failures and uncertainty remain immutable in stage evidence.
-A terminal operation's normal factual finalization is not authorization for
-another operation: the original explicit-false final-answer behavior is retained,
-while any new omitted-flag path must satisfy the verified read conditions above.
+Source eligibility applies only when a later operation depends on the result.
+A terminal operation uses separate outcome/protocol reporting validation; unknown
+classification or an omitted isError does not by itself prevent reporting an
+already completed invocation. This grants no further execution or business-
+success verification. See `yes-man-policy-terminal-finalization.md` for exact
+conditions; all dependency-source conditions above remain unchanged.
 
 All limits remain two MCP attempts, two discovery requests, eight model credits,
 one pending operation, one native call per proposal and zero retries/parallel

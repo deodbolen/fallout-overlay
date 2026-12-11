@@ -269,15 +269,21 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
                         'mcp_reported_error' if safe['application_status']=='reported_error' else
                         'application_status_unknown')
                 mark('dispatcher_response',reason); return stopped()
-            explicit_result=(safe['application_status']=='no_mcp_error_reported' and
-                             safe['application_error'] is False)
-            if index==0 or not explicit_result:
+            snapshot=state.snapshot()
+            heads=operation_heads(snapshot)
+            operation=next(row for row in heads if row['operation_id']==identity)
+            has_dependents=any(row['sequence']>operation['sequence'] and
+                any(dependency['operation_id']==identity for dependency in row['dependencies']) for row in heads)
+            if has_dependents:
                 from yes_man_policy_source_eligibility import current_source_eligibility
-                snapshot=state.snapshot()
-                source=next(row for row in operation_heads(snapshot) if row['operation_id']==identity)
-                eligibility=current_source_eligibility(snapshot,source)
+                eligibility=current_source_eligibility(snapshot,operation)
                 if not eligibility['eligible']:
                     mark('dependency_validation',eligibility['reason']); return stopped()
+            else:
+                from yes_man_policy_source_eligibility import terminal_result_reporting
+                reporting=terminal_result_reporting(snapshot,operation)
+                if not reporting['reportable']:
+                    mark('answer_continuation',reporting['reason']); return stopped()
             mark('answer_continuation','reasoning_continuation_rejected')
             reasoning_stage=continuation.reserve({'request_id':state.snapshot()['request_id'],'stage_id':stage_id,
                                                   'decision':'need_reasoning','operation_id':identity})

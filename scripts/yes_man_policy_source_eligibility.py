@@ -3,6 +3,7 @@
 The planner uses the pure predicate. Request owners separately invoke the local
 freshness check before reserving/validating/dispatching dependent work. Neither
 path authorizes tools, extracts argument values, retries or invokes a model.
+Terminal reporting has a separate predicate: it grants no dependency eligibility.
 """
 import hashlib
 import json
@@ -65,6 +66,48 @@ def _content_valid(payload,version):
             if any(key in resource and type(resource[key]) is not str for key in ('text','blob')): return False
         else: return False
     return True
+
+
+def terminal_result_reporting(snapshot,operation):
+    """Validate completed invocation evidence for presentation, not more work.
+
+    Unknown classification is valid metadata here. Omission semantics describe
+    MCP status only, including for a terminal modifying operation; domain effects
+    remain unverified. No current classification/discovery lookup is needed to
+    report a historically verified, already completed operation.
+    """
+    try:
+        call=_call(snapshot,operation)
+        audit=checked_runtime_verification(call['definition_verification'])
+        protocol=checked_mcp_status(call['mcp_status'])
+        _require(protocol['protocol_version']==audit['protocol_version'] and
+                 protocol['tool_status']=='no_tool_error_reported' and
+                 protocol['business_outcome']=='unverified','terminal_protocol_status_invalid')
+        if protocol['is_error_field']=='omitted':
+            _require(call['application_error'] is None and call['application_status']=='unknown',
+                     'terminal_protocol_flag_mismatch')
+        else:
+            _require(protocol['is_error_field']=='false' and call['application_error'] is False and
+                     call['application_status']=='no_mcp_error_reported','terminal_protocol_flag_mismatch')
+        evidence=checked_result_evidence(call['model_evidence'])
+        _require(operation['evidence_ref']==dict(operation['outcome_ref'],field='model_evidence') and
+                 operation['evidence_state']==evidence['completeness'] and evidence['result_present'],
+                 'terminal_evidence_reference_invalid')
+        if evidence['completeness']=='complete':
+            payload=_parse(evidence['result_json'])
+            _require(_content_valid(payload,protocol['protocol_version']) and
+                     classify_mcp_result(payload,protocol['protocol_version'])==protocol,
+                     'terminal_protocol_result_mismatch')
+        # Omitted/unavailable bounded bodies keep their explicit metadata. They
+        # cannot be used for dependencies or described as an empty domain result.
+        return {'reportable':True,'reason':'terminal_result_validated',
+                'evidence_completeness':evidence['completeness'],'business_success_verified':False}
+    except _Ineligible as error:
+        reason=str(error)
+        return {'reportable':False,'reason':reason if reason.startswith('terminal_') else
+                'terminal_outcome_reference_invalid'}
+    except Exception:
+        return {'reportable':False,'reason':'terminal_outcome_or_protocol_invalid'}
 
 
 def source_eligibility(snapshot,source):
