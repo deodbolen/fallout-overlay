@@ -111,6 +111,8 @@ class _OperationLedger:
 
     def _append(self,record):
         owned=deepcopy(record)
+        diagnostic_previous=(self._events[self._latest[owned['operation_id']]].get('outcome_unresolved',False)
+                             if owned['operation_id'] in self._latest else False)
         # Reserve space for cancellation/failure of every open head. Filling
         # the ledger must never prevent observing the original cancellation.
         heads={head['operation_id']:head for head in self._heads()}
@@ -140,6 +142,16 @@ class _OperationLedger:
         if len(encoded)>MAX_LEDGER_BYTES: raise ValueError
         self._events.append(owned)
         self._latest[owned['operation_id']]=len(self._events)-1
+        if owned['outcome_unresolved'] or diagnostic_previous:
+            from yes_man_mcp_response_diagnostics import continuity_event
+            continuity_event('ledger_unresolved',
+                ('retained' if diagnostic_previous else 'latched') if owned['outcome_unresolved'] else 'observed',
+                'ledger_append',
+                policy_request_id=self._request_id,operation_id=owned['operation_id'],
+                stage_id=owned['stage_id'],preparation_id=owned['preparation_id'],
+                outcome={'invocation_id':owned['invocation_id'],'status':owned['observed_status'],
+                         'execution_certainty':owned['execution_certainty']},
+                already_latched=diagnostic_previous,outcome_unresolved=owned['outcome_unresolved'],ledger_state=owned['state'])
         return deepcopy(owned)
 
     def _heads(self):

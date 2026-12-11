@@ -7,6 +7,7 @@ import re
 
 from mcp_servers import validate_tool_permission
 from yes_man_mcp_outcome import McpExecutionEvidence, McpRemoteError, McpResponseTimeout
+from yes_man_mcp_response_diagnostics import trace_runtime, continuity_event
 
 MCP_TOOL_ALIAS_PATTERN = r'mcp_[A-Za-z0-9_]{1,30}__[a-z2-7]{20}'
 LEGACY_MCP_TOOL_ALIAS_PATTERN = r'mcp_[a-z2-7]{52}'
@@ -162,6 +163,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                 outcome['result'] = result
             elif outcome['status'] == 'error':
                 outcome['error'] = 'MCP invocation could not be completed or authorized.'
+            continuity_event('coordinator_outcome','observed','outcome_received',context=request_context,
+                             outcome=dict(evidence.snapshot(),status=outcome['status'],invocation_id=invocation_id))
             on_complete(outcome)
             return False
         schedule(deliver)
@@ -272,6 +275,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     return invocation_id
 
 
+@trace_runtime
 def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=None,
                            *, invocation_id=None, approval=None, pre_dispatch_guard=None,
                            execution_evidence=None, _diagnostics=None, definition_receipt=None):
@@ -303,6 +307,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
     evidence._claim()
     transport = None
     continuity = None
+    diagnostic_phase=None; diagnostic_reason='entered'
     def mark(phase,reason):
         if callable(_diagnostics):
             try: _diagnostics(phase,reason)
@@ -361,6 +366,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         checkpoint()
         mark('execution_submission','transport_initialization_failed')
         if definition_receipt is not None:
+            diagnostic_phase='runtime_claim'; diagnostic_reason='entered'
             mark('execution_submission','definition_continuity_rejected')
             from yes_man_mcp_definition_continuity import RuntimeDefinitionContinuity
             # Claim before reconnect atomically invalidates the old receipt.
@@ -371,14 +377,21 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
             # Existing callers keep their original request path and budgets.
             from yes_man_mcp_definitions import invalidate
             invalidate(server['id'])
+        diagnostic_phase='runtime_connect'; diagnostic_reason='transport_construction'
+        continuity_event(diagnostic_phase,'entered',diagnostic_reason)
         transport = create_runtime_transport(server)
         checkpoint()
         if server['transport'] == 'stdio':
+            diagnostic_reason='transport_start'
             transport.start()
         checkpoint()
+        diagnostic_phase='runtime_initialize'; diagnostic_reason='initialization'
+        continuity_event(diagnostic_phase,'entered',diagnostic_reason)
         initialized=transport.initialize(timeout=10)
         evidence._negotiated(initialized.get('protocolVersion') if type(initialized) is dict else None)
         checkpoint()
+        continuity_event('runtime_initialize','passed','complete')
+        diagnostic_phase=None
         if continuity is not None:
             mark('execution_submission','definition_continuity_rejected')
             continuity.verify(server,transport,initialized.get('protocolVersion'),context)
@@ -422,9 +435,13 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         checkpoint()
         return result
     except RequestCancelled as error:
+        if diagnostic_phase is not None:
+            continuity_event(diagnostic_phase,'rejected','cancellation',outcome=evidence.snapshot())
         evidence._attach(error)
         raise
     except Exception:
+        if diagnostic_phase is not None:
+            continuity_event(diagnostic_phase,'rejected',diagnostic_reason,outcome=evidence.snapshot())
         raise evidence._attach(RuntimeError('MCP tool invocation failed or was not authorized.')) from None
     finally:
         if continuity is not None: continuity.close()

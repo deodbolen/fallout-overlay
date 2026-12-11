@@ -94,25 +94,34 @@ def _current(server):
 
 def publish(server,refresh_id,snapshot,model_tools):
     """Publish only a complete, matching scan; stale workers cannot replace it."""
+    from yes_man_mcp_response_diagnostics import continuity_event
+    branch='snapshot_invalid'
     try:
         owned=_checked(server,snapshot)
         summaries=[{'name':row['definition']['name'],
                     'description':row['definition'].get('description','')[:4000],
                     'inputSchema':row['definition']['inputSchema']} for row in owned['definitions']]
+        branch='summary_mismatch'
         if summaries!=model_tools: raise ValueError
         with _lock:
+            branch='saved_configuration'
             _current(server)
             entry=_entries.get(server['id'])
+            branch='publication_generation'
             if (entry is None or entry['refresh_id']!=refresh_id or entry['status']!='pending' or
                     entry['connection_identity']!=owned['connection_identity']): raise ValueError
             size=sum(_size(row['snapshot']) for key,row in _entries.items()
                      if key!=server['id'] and row['snapshot'] is not None)
+            branch='cache_memory_limit'
             if size+_size(owned)>MAX_CACHE_BYTES: raise ValueError
+            branch='saved_configuration_after_copy'
             _current(server)
             entry.update(status='complete',snapshot=owned)
+            continuity_event('runtime_publish','passed','complete')
             return {'server_id':server['id'],'connection_identity':owned['connection_identity'],
                     'refresh_id':refresh_id,'capture_id':owned['capture_id']}
     except Exception:
+        continuity_event('runtime_publish','rejected',branch)
         reject_refresh(server['id'],refresh_id)
         raise ValueError(_ERROR) from None
 
@@ -123,17 +132,23 @@ def require_definition(receipt,tool_name):
     Recheck saved connection and generation on every use. Consumers must still
     enforce eligibility, permissions and immediate pre-dispatch revalidation.
     """
+    from yes_man_mcp_response_diagnostics import continuity_event, receipt_state
+    branch='receipt_shape'
     try:
         if (type(receipt) is not dict or
                 set(receipt)!={'server_id','connection_identity','refresh_id','capture_id'} or
                 any(type(value) is not str for value in receipt.values()) or type(tool_name) is not str): raise ValueError
         with _lock:
             entry=_entries.get(receipt['server_id'])
+            receipt_state(receipt,entry,tool_name)
+            branch='cache_not_complete'
             if entry is None or entry['status']!='complete': raise ValueError
             snapshot=entry['snapshot']
             expected={'server_id':snapshot['server_id'],'connection_identity':snapshot['connection_identity'],
                       'refresh_id':entry['refresh_id'],'capture_id':snapshot['capture_id']}
+            branch='receipt_generation'
             if receipt!=expected: raise ValueError
+            branch='saved_configuration'
             try:
                 servers=[validate_server(row) for row in load()['servers']]
                 if len({row['id'] for row in servers})!=len(servers): raise ValueError
@@ -143,14 +158,18 @@ def require_definition(receipt,tool_name):
             except Exception:
                 _entries.pop(receipt['server_id'],None)
                 raise
+            branch='tool_lookup'
             row=next(row for row in snapshot['definitions'] if row['definition']['name']==tool_name)
             result=dict(deepcopy(row),receipt=deepcopy(receipt))
+            branch='saved_configuration_after_copy'
             try: _current(server)
             except Exception:
                 _entries.pop(receipt['server_id'],None)
                 raise
+            continuity_event('receipt_lookup','passed','complete')
             return result
     except Exception:
+        continuity_event('receipt_lookup','rejected',branch)
         raise ValueError(_ERROR) from None
 
 
@@ -160,16 +179,22 @@ def claim_runtime_definition(server,tool_name,receipt):
     Only digest/identity metadata leaves this claim. The new generation stays
     unusable until a complete same-transport scan publishes successfully.
     """
+    from yes_man_mcp_response_diagnostics import continuity_event
+    branch='receipt_generation'
     try:
         with _lock:
             record=require_definition(receipt,tool_name)
+            branch='claim_binding'
             if (receipt['server_id']!=server['id'] or
                     receipt['connection_identity']!=connection_identity(server)): raise ValueError
             _current(server)
+            branch='claim_refresh'
             refresh_id=begin_refresh(server)
+            continuity_event('runtime_claim','passed','complete')
             return {'source_receipt':deepcopy(receipt),'refresh_id':refresh_id,
                     'definition_digest':record['definition_digest']}
     except Exception:
+        continuity_event('runtime_claim','rejected',branch)
         raise ValueError(_ERROR) from None
 
 

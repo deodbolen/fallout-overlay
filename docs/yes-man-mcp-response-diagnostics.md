@@ -58,3 +58,75 @@ server envelope. If present there but absent or changed later, the ordered
 boundary events locate client-side transformation. Live results are required
 to establish which occurred; no tests, checks or live operations were run
 during this implementation-only task.
+
+## Continuity and unresolved-guard trace
+
+The same opt-in flag now additionally emits fixed-category `mcp_continuity`
+events. Launch manually from the repository root:
+
+```sh
+YES_MAN_MCP_RESPONSE_DIAGNOSTICS=1 YES_MAN_POLICY_SEQUENTIAL=1 python3 scripts/browser.py 2> /tmp/yes-man-mcp-continuity.log
+```
+
+This is an invocation example only; no application was launched during
+implementation. Submit the intended manually authorized workflow through the
+existing UI. No diagnostic enables execution, changes permissions, refreshes a
+receipt, releases a guard, retries an operation or adds inference requests.
+
+Each event includes UTC timestamp, PID and thread. A process-local random
+`request_trace` identifies the original RequestContext across worker/callback
+threads. When available, application-generated policy request, stage, preparation,
+operation and invocation IDs provide the remaining correlation. An event before
+the coordinator exists has `invocation_available=false`; it does not invent a
+remote invocation. No receipt IDs, fingerprints, digest values, tool names,
+schemas, arguments, prompts, credentials or result bodies are added to these
+events. Receipt/digest comparisons are Boolean observations only.
+
+| Subphase | What distinguishes the failure |
+| --- | --- |
+| policy_preflight | Selection failure, missing/invalid receipt, prepared schema or bounded-description mismatch |
+| receipt_lookup | Receipt shape, missing/pending/unavailable cache, refresh/capture/server/connection mismatch, saved configuration, missing exact tool |
+| runtime_claim | Failure resolving the baseline, binding mismatch or fresh-generation claim |
+| runtime_connect / runtime_initialize | Transport construction/start versus initialization; distinct from digest verification |
+| runtime_scan | Request/envelope/definition failure, duplicate/count/size/cursor/page limits, missing tool, digest mismatch, snapshot/publication failure or verification deadline |
+| runtime_publish | Invalid complete snapshot, summary mismatch, changed saved configuration/generation or cache memory limit |
+| runtime_consume | Spent owner, unavailable verification, wrong transport/identity, expired deadline, stale receipt/digest or invalid classification evidence |
+| coordinator_outcome / policy_outcome | Actual status and dispatch certainty, including definitely_not_sent, confirmed_response and uncertain_send |
+| guard_settlement | Whether the UI received a settlement and retained cleanup_pending |
+| guard_latch / guard_blocked | New latch versus retained latch; error, cancellation, uncertainty, unconfirmed settlement, worker cleanup or an existing guard |
+| ledger_unresolved | Logical ledger submission/retention, separately from the navigator guard and actual tools/call certainty |
+
+Receipt observations include receipt_present, cache_available, cache_state,
+generation_match, capture_match, connection_match, server_match and tool_present.
+Scan/consume observations add applicable digest, deadline, protocol and transport
+comparison Booleans. A rejection identifies the application branch; a nearby
+observation is a snapshot, not an assertion that concurrent state cannot change.
+Failure categories are not raw exception messages. Nested rejections can occur:
+for example receipt_lookup identifies generation mismatch and policy_preflight
+reports the enclosing receipt failure. A deadline rejection may precede the
+enclosing scan rejection.
+
+`mcp_guard_owner` preserves the first observed navigator latch owner with a
+stable process-local guard_trace. Compare its owner request/invocation with the
+current blocked request. already_latched=true and result=retained must not be
+read as a new operation causing the original latch. If capture was enabled only
+after a guard was already latched, owner_known=false; the original owner cannot
+be reconstructed. This map is diagnostic-only and never clears execution state.
+
+A stale-receipt failure can now be recognized as cache_state=complete with
+generation_match=false and/or capture_match=false, followed by a
+receipt_generation rejection. If it occurs before coordinator submission,
+policy_outcome reports definitely_not_sent without an invocation ID. A subsequent
+UI guard_latch with reason=settled_error records the conservative latching
+decision explicitly. A correctly delivered denial instead reports denied /
+definitely_not_sent and guard_settlement cleanup_pending=false, without a new
+guard latch. Ledger unresolved records can still exist before a network send;
+their labels are not proof of uncertain transport execution.
+
+Enable diagnostics before reproducing to preserve the first latch event. Output
+is process-local and records observed branches, not remote business success or
+an atomic server revision guarantee. The explicit stderr file may also contain
+unrelated application/subprocess messages; the diagnostic helper itself writes
+no files. Trace failures are swallowed and do not alter existing execution or
+authorization decisions. No tests, checks, syntax validation, launches or
+test-file changes were performed for this addition.

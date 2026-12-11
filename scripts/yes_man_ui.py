@@ -12,6 +12,7 @@ import hashlib
 import json
 import queue
 from copy import deepcopy
+from yes_man_mcp_response_diagnostics import guard_event, continuity_event
 import yes_man
 import yes_man_tool_settings
 import navigator_settings
@@ -1430,6 +1431,7 @@ def chat(nav):
                          mode_state=mode_state,mode_token=mode_token,discovery_status=discovery_status_snapshot,
                          presentation=presentation,sequence_reports=sequence_reports,transcript=transcript):
                     mcp_pending=False
+                    diagnostic_outcome=None
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
@@ -1498,21 +1500,32 @@ def chat(nav):
                             capabilities['manual_mcp_call']=manual
                         if context.execution_mode==execution_mode.POLICY:
                             def policy_execution_activity(phase,outcome):
-                                nonlocal mcp_pending
+                                nonlocal mcp_pending,diagnostic_outcome
                                 if phase=='started':
                                     with mode_state['lock']:
                                         if mode_state['uncertain']:
+                                            guard_event(nav,context,'existing_guard',None,True)
                                             raise ValueError('An unresolved MCP operation blocks new execution. Restart before trying another operation.')
                                         mcp_pending=True
                                 elif phase=='settled':
                                     known=isinstance(outcome,dict)
                                     certainty=outcome.get('execution_certainty') if known else None
                                     state=outcome.get('status') if known else None
+                                    diagnostic_outcome=({key:outcome.get(key) for key in
+                                        ('invocation_id','status','execution_certainty')} if known else None)
                                     resolved=((state=='success' and certainty=='confirmed_response') or
                                               (state=='denied' and certainty=='definitely_not_sent'))
                                     mcp_pending=not resolved
                                     if mcp_pending:
-                                        with mode_state['lock']: mode_state['uncertain']=True
+                                        with mode_state['lock']:
+                                            was_latched=mode_state['uncertain']
+                                            mode_state['uncertain']=True
+                                        reason=('settled_uncertain' if certainty=='uncertain_send' else
+                                                'settled_error' if state=='error' else
+                                                'settled_cancelled' if state=='cancelled' else 'settled_unconfirmed')
+                                        guard_event(nav,context,reason,diagnostic_outcome,was_latched)
+                                    continuity_event('guard_settlement','observed','outcome_received',
+                                        context=context,outcome=diagnostic_outcome,cleanup_pending=mcp_pending)
                                     activity.put({'role':'notice' if resolved else 'error',
                                         'content':('Policy MCP decision/result received; no business success is inferred.' if resolved else
                                                    'Policy MCP execution or cleanup is unresolved. No retry was attempted. Further execution is blocked.')})
@@ -1536,7 +1549,10 @@ def chat(nav):
                     finally:
                         with mode_state['lock']:
                             mode_state['active'].discard(mode_token)
+                            was_latched=mode_state['uncertain']
                             if mcp_pending: mode_state['uncertain']=True
+                        if mcp_pending:
+                            guard_event(nav,context,'worker_cleanup_pending',diagnostic_outcome,was_latched)
                         done.set()
                 try:
                     task=threading.Thread(target=work,daemon=True); task.start()

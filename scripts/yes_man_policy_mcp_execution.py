@@ -462,6 +462,9 @@ class PolicyMcpExecutionPreparation:
                 outcome.pop('result',None)
             if outcome['status']=='error':
                 outcome['error']='Policy MCP invocation failed or its outcome could not be confirmed. No retry was attempted.'
+            from yes_man_mcp_response_diagnostics import continuity_event
+            continuity_event('policy_outcome','observed','outcome_received',context=context,outcome=outcome,
+                policy_request_id=stored['request_id'],stage_id=stored['stage_id'],preparation_id=stored['preparation_id'])
             result_boundary('policy_normalized',outcome.get('result'),outcome)
             try:
                 self._state.retain_sequence_outcome(outcome)
@@ -483,6 +486,7 @@ class PolicyMcpExecutionPreparation:
                 GLib.idle_add(finish)
             else: schedule(finish)
 
+        preflight_branch='preflight_selection'
         try:
             mark('execution_submission','pre_dispatch_revalidation_rejected')
             claim=self._session._claim_execution_preparation(self._state,record['handoff'],
@@ -492,19 +496,36 @@ class PolicyMcpExecutionPreparation:
             self._state.check_sequential_dispatch(stored['stage_id'],stored['preparation_id'],
                 record['canonical_name'],stored['arguments'],claim['definition'])
             if sequential:
+                preflight_branch='preflight_receipt'
                 mark('execution_submission','definition_continuity_rejected')
                 binding=stored['tool_mapping'][record['canonical_name']]
                 entry=current_discovery_metadata()[binding['server_id']]
                 definition_receipt=deepcopy(entry['complete_definition_receipt'])
                 from yes_man_mcp_definitions import require_definition
-                full=require_definition(definition_receipt,binding['tool_name'])['definition']
+                from yes_man_mcp_response_diagnostics import continuity_scope, continuity_event
+                with continuity_scope(context,policy_request_id=stored['request_id'],stage_id=stored['stage_id'],
+                                      preparation_id=stored['preparation_id']):
+                    full=require_definition(definition_receipt,binding['tool_name'])['definition']
                 function=stored['definition']['function']
+                preflight_branch='preflight_schema'
+                continuity_event('policy_preflight','observed',preflight_branch,context=context,
+                    policy_request_id=stored['request_id'],stage_id=stored['stage_id'],preparation_id=stored['preparation_id'],
+                    server_match=definition_receipt['server_id']==binding['server_id'],
+                    connection_match=definition_receipt['connection_identity']==entry['connection_identity'],
+                    schema_match=full['inputSchema']==function['parameters'],
+                    description_match=full.get('description','')[:4000]==function['description'])
                 if (definition_receipt['server_id']!=binding['server_id'] or
                         definition_receipt['connection_identity']!=entry['connection_identity'] or
                         full['inputSchema']!=function['parameters'] or
                         full.get('description','')[:4000]!=function['description']): raise ValueError
             context.raise_if_cancelled()
         except Exception:
+            from yes_man_mcp_response_diagnostics import continuity_event
+            continuity_event('policy_preflight','rejected',preflight_branch,context=context,
+                policy_request_id=stored['request_id'],stage_id=stored['stage_id'],preparation_id=stored['preparation_id'],
+                receipt_present=definition_receipt is not None,
+                outcome={'status':'cancelled' if context.is_cancelled() else 'error',
+                         'execution_certainty':'definitely_not_sent'})
             schedule_failure({'status':'cancelled' if context.is_cancelled() else 'error',
                               'execution_certainty':'definitely_not_sent','response_kind':None,'application_error':None})
             return None
