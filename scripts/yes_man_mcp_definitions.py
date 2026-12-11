@@ -214,3 +214,58 @@ def current_definition(server_id,tool_name):
             return require_definition(receipt,tool_name)
     except Exception:
         raise ValueError(_ERROR) from None
+
+
+def synchronize_navigator_receipt(cache,cache_lock,verification,*,context=None,outcome=None):
+    """Atomic metadata-only CAS: navigator lock, then complete-definition lock.
+
+    Called only with the existing coordinator's validated verification outcome.
+    Never refreshes, replays, authorizes or changes execution settlement.
+    """
+    from yes_man_mcp_response_diagnostics import continuity_event, continuity_scope
+    branch='sync_verification'
+    try:
+        from yes_man_mcp_definition_continuity import checked_runtime_verification
+        verified=checked_runtime_verification(verification)
+        server_id=verified['server_id']
+        with cache_lock:
+            with _lock:
+                branch='sync_source_mismatch'
+                entry=cache.get(server_id)
+                if type(entry) is not dict or entry.get('complete_definition_receipt')!=verified['source_receipt']:
+                    raise ValueError
+                branch='sync_connection_mismatch'
+                if entry.get('connection_identity')!=verified['connection_identity']: raise ValueError
+                branch='sync_current_receipt'
+                with continuity_scope(context,invocation_id=outcome.get('invocation_id') if type(outcome) is dict else None):
+                    selected=require_definition(verified['runtime_receipt'],verified['tool_name'])
+                branch='sync_definition_mismatch'
+                if selected['definition_digest']!=verified['definition_digest']: raise ValueError
+                snapshot=_entries[server_id]['snapshot']
+                summaries=[{'name':row['definition']['name'],
+                            'description':row['definition'].get('description','')[:4000],
+                            'inputSchema':row['definition']['inputSchema']} for row in snapshot['definitions']]
+                branch='sync_catalog_mismatch'
+                def catalog(tools):
+                    if type(tools) is not list or len(tools)>MAX_TOOLS: raise ValueError
+                    result={}
+                    for tool in tools:
+                        if type(tool) is not dict or set(tool)!={'name','description','inputSchema'}: raise ValueError
+                        name=tool['name']
+                        if type(name) is not str or name in result: raise ValueError
+                        result[name]=_encoded(tool)
+                    return result
+                if catalog(entry['tools'])!=catalog(summaries): raise ValueError
+                # require_definition rechecks saved connection state. Both
+                # locks remain held through publication of the owned new entry.
+                branch='sync_current_receipt'
+                with continuity_scope(context,invocation_id=outcome.get('invocation_id') if type(outcome) is dict else None):
+                    require_definition(verified['runtime_receipt'],verified['tool_name'])
+                updated=deepcopy(entry)
+                updated['complete_definition_receipt']=deepcopy(verified['runtime_receipt'])
+                cache[server_id]=updated
+        continuity_event('navigator_receipt_sync','passed','complete',context=context,outcome=outcome)
+        return deepcopy(verified['runtime_receipt'])
+    except Exception:
+        continuity_event('navigator_receipt_sync','rejected',branch,context=context,outcome=outcome)
+        raise ValueError('Navigator MCP discovery receipt update was stale, conflicting, or unavailable.') from None

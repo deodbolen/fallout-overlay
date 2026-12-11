@@ -572,6 +572,19 @@ def _mcp_discovery_identity(server):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _mcp_discovery_cache(nav):
+    """Navigator-owned metadata shared with verified receipt handoffs only.
+
+    Initialize on the navigator thread. All readers/writers use this lock;
+    receipt synchronization takes it before the complete-definition store lock.
+    Workers never call curses while holding or updating this metadata.
+    """
+    if not hasattr(nav,'yes_man_mcp_discovery_lock'):
+        nav.yes_man_mcp_discovery_lock=threading.RLock()
+    if not hasattr(nav,'yes_man_mcp_discovered'): nav.yes_man_mcp_discovered={}
+    return nav.yes_man_mcp_discovered,nav.yes_man_mcp_discovery_lock
+
+
 def discover_mcp_tools(nav,server_id):
     from mcp_servers import load, validate_server
     active=getattr(nav,'mcp_tool_discovery',None)
@@ -584,11 +597,12 @@ def discover_mcp_tools(nav,server_id):
     except (OSError,ValueError,TypeError,AttributeError,KeyError,RecursionError):
         nav.message='Could not read the saved MCP server configuration.'
         return
-    if not hasattr(nav,'yes_man_mcp_discovered'): nav.yes_man_mcp_discovered={}
+    cache,cache_lock=_mcp_discovery_cache(nav)
     # Refresh replaces this server's metadata only after successful discovery.
-    nav.yes_man_mcp_discovered.pop(server_id,None)
     from yes_man_mcp_definitions import invalidate
-    invalidate(server_id)
+    with cache_lock:
+        cache.pop(server_id,None)
+        invalidate(server_id)
     state={'done':threading.Event(),'result':None,'context':RequestContext()}
     nav.mcp_tool_discovery=state
     def work(server=server,state=state):
@@ -618,11 +632,12 @@ def discover_mcp_tools(nav,server_id):
             nav.screen.timeout(-1)
             nav.menu('MCP DISCOVERY FAILED',lines+['Back'])
             return
-        nav.yes_man_mcp_discovered[server_id]={
+        entry={
             'connection_identity':_mcp_discovery_identity(server),
             'tools':deepcopy(result['tools'])}
         if result.get('complete_definition_status')=='complete':
-            nav.yes_man_mcp_discovered[server_id]['complete_definition_receipt']=deepcopy(result['complete_definition_receipt'])
+            entry['complete_definition_receipt']=deepcopy(result['complete_definition_receipt'])
+        with cache_lock: cache[server_id]=entry
         # Display only names/descriptions. Ignore permission-like fields supplied
         # by the server; grants come exclusively from saved local configuration.
         permissions=server.get('tool_permissions',{})
@@ -729,7 +744,8 @@ def test_mcp_connection(nav,server_id):
         nav.message='Could not read the saved MCP server configuration.'
         return
     from yes_man_mcp_definitions import invalidate
-    invalidate(server_id)
+    _,cache_lock=_mcp_discovery_cache(nav)
+    with cache_lock: invalidate(server_id)
     state={'done':threading.Event(),'result':None}
     nav.mcp_connection_test=state
     def work(server=server,state=state):
@@ -791,7 +807,8 @@ def _start_yes_man_discovery(nav):
     previous=getattr(nav,'yes_man_auto_discovery',None)
     if previous is not None: previous['context'].cancel()
     from yes_man_mcp_definitions import invalidate
-    invalidate()
+    _,cache_lock=_mcp_discovery_cache(nav)
+    with cache_lock: invalidate()
     state={'context':RequestContext(),'events':queue.SimpleQueue(),'done':threading.Event(),
            'total':0,'completed':0,'failed':0,'finished':False}
     nav.yes_man_auto_discovery=state
@@ -830,20 +847,22 @@ def _start_yes_man_discovery(nav):
 
 
 def _collect_yes_man_discovery(nav):
-    """Only the navigator thread updates its discovery cache and UI counters."""
+    """Collect scans on the UI thread; receipt handoffs share the metadata lock."""
     state=getattr(nav,'yes_man_auto_discovery',None)
     if state is None or state['context'].is_cancelled(): return state
-    if not hasattr(nav,'yes_man_mcp_discovered'): nav.yes_man_mcp_discovered={}
+    cache,cache_lock=_mcp_discovery_cache(nav)
     while True:
         try: event,value=state['events'].get_nowait()
         except queue.Empty: break
         if event=='start':
             state['total']=len(value)
-            for server_id in value: nav.yes_man_mcp_discovered.pop(server_id,None)
+            with cache_lock:
+                for server_id in value: cache.pop(server_id,None)
         elif event=='result':
             server_id,entry=value
             state['completed']+=1
-            if entry is not None: nav.yes_man_mcp_discovered[server_id]=entry
+            if entry is not None:
+                with cache_lock: cache[server_id]=entry
             else: state['failed']+=1
         elif event=='finished':
             state['finished']=True
@@ -951,7 +970,8 @@ def pick_chat_tool(nav):
         servers=[validate_server(row) for row in load()['servers']]
         ids=[server['id'] for server in servers]
         if len(ids)!=len(set(ids)): raise ValueError
-        cache=getattr(nav,'yes_man_mcp_discovered',{})
+        shared_cache,cache_lock=_mcp_discovery_cache(nav)
+        with cache_lock: cache=deepcopy(shared_cache)
         discovered={server['id']:deepcopy(cache[server['id']]['tools'])
                     for server in servers if server['enabled'] and server['id'] in cache
                     and _mcp_discovery_identity(server)==cache[server['id']]['connection_identity']}
@@ -1423,13 +1443,15 @@ def chat(nav):
                 snapshot=list(messages)
                 discovery_status_snapshot=(_policy_discovery_status(nav)
                     if request_context.execution_mode==execution_mode.POLICY else None)
-                discovery_snapshot=deepcopy(getattr(nav,'yes_man_mcp_discovered',{}))
+                discovery_cache,discovery_cache_lock=_mcp_discovery_cache(nav)
+                with discovery_cache_lock: discovery_snapshot=deepcopy(discovery_cache)
                 offset=10**9
                 # Bind task state so leaving this screen never changes another request.
                 def work(config=config,messages=snapshot,result=result,errors=errors,done=done,
                          context=request_context,discovery=discovery_snapshot,manual=manual,activity=activity,approvals=approvals,
                          mode_state=mode_state,mode_token=mode_token,discovery_status=discovery_status_snapshot,
-                         presentation=presentation,sequence_reports=sequence_reports,transcript=transcript):
+                         presentation=presentation,sequence_reports=sequence_reports,transcript=transcript,
+                         discovery_cache=discovery_cache,discovery_cache_lock=discovery_cache_lock):
                     mcp_pending=False
                     diagnostic_outcome=None
                     try:
@@ -1526,6 +1548,14 @@ def chat(nav):
                                         guard_event(nav,context,reason,diagnostic_outcome,was_latched)
                                     continuity_event('guard_settlement','observed','outcome_received',
                                         context=context,outcome=diagnostic_outcome,cleanup_pending=mcp_pending)
+                                    if known and outcome.get('definition_verification') is not None:
+                                        # Metadata handoff only. Failure cannot alter settlement,
+                                        # execution certainty, approvals or the unresolved guard.
+                                        try:
+                                            from yes_man_mcp_definitions import synchronize_navigator_receipt
+                                            synchronize_navigator_receipt(discovery_cache,discovery_cache_lock,
+                                                outcome['definition_verification'],context=context,outcome=diagnostic_outcome)
+                                        except Exception: pass
                                     activity.put({'role':'notice' if resolved else 'error',
                                         'content':('Policy MCP decision/result received; no business success is inferred.' if resolved else
                                                    'Policy MCP execution or cleanup is unresolved. No retry was attempted. Further execution is blocked.')})

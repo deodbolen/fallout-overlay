@@ -76,8 +76,10 @@ never a reusable permission or a live-connection proof.
 ## Remaining limitations and integration work
 
 Sequential Policy preparation now opts into this boundary and retains
-definition_verification through stage/ledger references. Only its request-local
-receipt advances to a verified runtime successor. Single-operation callers do
+definition_verification through stage/ledger references. Its request-local
+receipt advances to a verified runtime successor; delivered settlements also
+synchronize navigator metadata through the strict compare-and-swap described in
+`yes-man-mcp-receipt-lifecycle.md`. Single-operation callers do
 not opt in. Classification alone is not authority. II-G-FIX-08 uses verified
 classification, current definitions and complete protocol/result evidence for
 its bounded read-only continuation exception.

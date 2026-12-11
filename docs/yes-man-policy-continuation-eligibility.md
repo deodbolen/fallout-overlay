@@ -103,8 +103,9 @@ Freshness means current application-observed complete metadata, not an atomic
 remote revision lock. Unannounced remote changes between metadata reads and a
 call remain a protocol limitation, especially across stateless HTTP POSTs. A
 missing current catalog requires fresh explicit/automatic discovery; no fallback
-or refresh retry is added here. Navigator receipts still require a fresh scan
-after consumption when starting another independent sequence. Generic verified
+or refresh retry is added here. Delivered verified outcomes now synchronize the
+navigator receipt with strict expected-value checks; see
+`yes-man-mcp-receipt-lifecycle.md`. Conflicts still require fresh discovery. Generic verified
 domain-success predicates for modifying effects remain outside this contract.
 
 No tests, checks, syntax validation, application launches, live operations or

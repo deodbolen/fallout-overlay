@@ -88,9 +88,10 @@ connection. No metadata retry, model retry or execution replay is introduced.
 - Full-definition/runtime verification limits remain 64 KiB per definition,
   2 MiB per snapshot, 8 MiB retained globally, ten pages/256 tools and a
   twenty-second verification deadline. Request and ledger budgets are unchanged.
-- Runtime receipts advance within one sequence only. The navigator's original
-  discovery receipt is not silently rebound. Reopen Yes Man for a fresh automatic
-  scan before another sequence if that original receipt has been consumed.
+- Verified outcomes delivered through the existing settlement callback advance
+  navigator receipts through an expected-source/generation-checked metadata CAS.
+  See `yes-man-mcp-receipt-lifecycle.md`. Conflicts and undelivered late outcomes
+  still fail closed and may require fresh discovery; no guard is cleared.
 - HTTP still has no server-side immutable revision/session guarantee across
   POSTs. Verification proves matching observed definitions at the boundary,
   not an atomic remote transaction or truthful implementation.

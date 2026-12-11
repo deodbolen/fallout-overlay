@@ -21,7 +21,7 @@ _requests=WeakKeyDictionary()
 _guards=WeakKeyDictionary()
 _PHASES={'policy_preflight','receipt_lookup','runtime_publish','runtime_claim','runtime_connect','runtime_initialize',
          'runtime_scan','runtime_consume','coordinator_outcome','policy_outcome','guard_latch',
-         'guard_blocked','guard_settlement','ledger_unresolved'}
+         'guard_blocked','guard_settlement','ledger_unresolved','navigator_receipt_sync'}
 _REASONS={'entered','complete','receipt_shape','cache_not_complete','receipt_generation',
           'saved_configuration','tool_lookup','saved_configuration_after_copy','claim_binding',
           'claim_refresh','transport_construction','transport_start','initialization',
@@ -32,7 +32,9 @@ _REASONS={'entered','complete','receipt_shape','cache_not_complete','receipt_gen
           'consume_classification','preflight_selection','preflight_receipt','preflight_schema',
           'outcome_received','settled_error','settled_cancelled','settled_uncertain',
           'settled_unconfirmed','worker_cleanup_pending','existing_guard','ledger_append',
-          'snapshot_invalid','summary_mismatch','publication_generation','cache_memory_limit'}
+          'snapshot_invalid','summary_mismatch','publication_generation','cache_memory_limit',
+          'sync_verification','sync_source_mismatch','sync_connection_mismatch',
+          'sync_current_receipt','sync_definition_mismatch','sync_catalog_mismatch'}
 
 
 def _enabled(): return os.environ.get('YES_MAN_MCP_RESPONSE_DIAGNOSTICS')=='1'
