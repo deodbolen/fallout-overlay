@@ -117,6 +117,12 @@ class StandaloneBridgeTests(unittest.TestCase):
 
 
 class StandaloneChatTests(unittest.TestCase):
+    def setUp(self):
+        mode_loader = patch.object(ui.execution_mode_store, 'load',
+                                   return_value={'execution_mode': 'standard'})
+        mode_loader.start()
+        self.addCleanup(mode_loader.stop)
+
     def test_model_sees_and_calls_eligible_tools_in_terminal_with_28_discovered(self):
         for api,protocol in (('chat_completions','OpenAI compatible'),('responses','OpenAI compatible'),
                              ('chat_completions','Ollama')):

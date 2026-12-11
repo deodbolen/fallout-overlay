@@ -35,6 +35,8 @@ class DeliveryReportingTests(unittest.TestCase):
             return SimpleNamespace(start=target)
 
         with ExitStack() as stack:
+            stack.enter_context(patch.object(yes_man_ui.execution_mode_store, 'load',
+                                            return_value={'execution_mode': 'standard'}))
             stack.enter_context(patch.dict('os.environ', {'FALLOUT_EMBEDDED_SOCKET': '/unused/mock.sock'}))
             stack.enter_context(patch('yes_man.settings', return_value=config))
             stack.enter_context(patch('navigator_settings.see_mcp_response', return_value=show_response))

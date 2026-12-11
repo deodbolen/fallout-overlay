@@ -292,6 +292,12 @@ class PollingApprovalTests(unittest.TestCase):
 
 
 class ChatApprovalIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        mode_loader = patch.object(ui.execution_mode_store, 'load',
+                                   return_value={'execution_mode': 'standard'})
+        mode_loader.start()
+        self.addCleanup(mode_loader.stop)
+
     def test_chat_returns_after_allow_deny_and_escape_on_main_input_thread(self):
         from contextlib import ExitStack
         import json
