@@ -1,16 +1,35 @@
 import json
 import queue
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, MagicMock, patch
 from urllib.error import HTTPError
 import yes_man
 import tool_belt
+from chat_transcript import ChatTranscript
 
 
 class YesManTests(unittest.TestCase):
     def config(self,**values): return dict(yes_man.DEFAULT,model='test-model',**values)
+
+    def chat_navigator(self):
+        # Only terminal methods are mocks. Navigator state must not fabricate
+        # discovery jobs, queues, caches, or execution guards on attribute access.
+        messages=[]
+        screen=Mock()
+        screen.getmaxyx.return_value=(40,120)
+        return SimpleNamespace(
+            screen=screen,draw=Mock(),message='',
+            yes_man_messages=messages,yes_man_display_source=messages,
+            yes_man_display_messages=ChatTranscript(messages),
+            yes_man_sequence_reports=queue.SimpleQueue(),
+            yes_man_auto_discovery=None,mcp_tool_discovery=None,
+            yes_man_mcp_discovered={},yes_man_mcp_discovery_lock=threading.RLock(),
+            yes_man_execution_state={'lock':threading.Lock(),'active':set(),'uncertain':False},
+            yes_man_tool_button=(0,0,0))
 
     def test_chat_word_wrapping(self):
         from yes_man_ui import wrap_chat_line
@@ -53,8 +72,7 @@ class YesManTests(unittest.TestCase):
 
     def test_gui_chat_exit_without_waiting_for_server(self):
         import yes_man_ui
-        nav=Mock(); nav.yes_man_messages=[]
-        nav.yes_man_sequence_reports=queue.SimpleQueue()
+        nav=self.chat_navigator()
         with patch.object(yes_man_ui.execution_mode_store,'load',return_value={'execution_mode':'standard'}), \
              patch('yes_man.settings',return_value=self.config()), \
              patch('yes_man_ui.portrait',return_value=True) as portrait, \
@@ -69,8 +87,7 @@ class YesManTests(unittest.TestCase):
 
     def test_gui_exit_does_not_require_terminal_input(self):
         import yes_man_ui
-        nav=Mock(); nav.yes_man_messages=[]
-        nav.yes_man_sequence_reports=queue.SimpleQueue()
+        nav=self.chat_navigator()
         def draw(*args):
             yes_man_ui._exit_requested.set()
             return 0,10
@@ -171,8 +188,7 @@ class YesManTests(unittest.TestCase):
 
     def test_chat_types_directly_and_enter_sends(self):
         import yes_man_ui
-        nav=Mock(); nav.yes_man_messages=[]
-        nav.yes_man_sequence_reports=queue.SimpleQueue()
+        nav=self.chat_navigator()
         class ImmediateThread:
             def __init__(self,target,**kwargs): self.target=target
             def start(self): self.target()
