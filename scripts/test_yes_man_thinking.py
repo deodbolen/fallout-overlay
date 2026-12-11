@@ -14,6 +14,12 @@ from text_entry import TextField
 
 
 class ThinkingIndicatorTests(unittest.TestCase):
+    def setUp(self):
+        mode_loader = patch.object(ui.execution_mode_store, 'load',
+                                   return_value={'execution_mode': 'standard'})
+        mode_loader.start()
+        self.addCleanup(mode_loader.stop)
+
     def run_chat(self, actions, response='New answer', *, expected_notices=()):
         history = [{'role': 'user', 'content': 'Earlier question'},
                    {'role': 'assistant', 'content': 'Earlier answer'}]
