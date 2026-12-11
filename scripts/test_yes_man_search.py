@@ -48,16 +48,21 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(len(history),1)
 
     def test_disabled_search_and_unknown_tools_do_not_execute(self):
-        call={'id':'x','function':{'name':'run_shell','arguments':'{}'}}
-        with patch('yes_man._completion',return_value={'tool_calls':[call]}), \
+        disabled_search_call={'id':'disabled-search','function':{'name':'web_search','arguments':'{"query":"test"}'}}
+        with patch('yes_man._completion',return_value={'tool_calls':[disabled_search_call]}) as complete, \
              patch('yes_man_search.search') as searching:
-            with self.assertRaises(ValueError): yes_man.reply(dict(self.config(),search_enabled=False),[])
+            with self.assertRaisesRegex(ValueError,'unavailable tool'):
+                yes_man.reply(dict(self.config(),search_enabled=False),[])
+            complete.assert_called_once()
             searching.assert_not_called()
-        with patch('yes_man._completion',side_effect=[{'tool_calls':[call]},{'content':'Unavailable'}]) as complete, \
+
+        unknown_call={'id':'unknown','function':{'name':'run_shell','arguments':'{}'}}
+        with patch('yes_man._completion',side_effect=[{'tool_calls':[unknown_call]},{'content':'Unavailable'}]) as complete, \
              patch('yes_man_search.search') as searching:
-            yes_man.reply(self.config(),[])
+            with self.assertRaisesRegex(ValueError,'unavailable tool'):
+                yes_man.reply(self.config(),[])
+            complete.assert_called_once()
             searching.assert_not_called()
-            self.assertIn('Unsupported tool',complete.call_args.args[1][-1]['content'])
 
     def test_failures_and_repeated_calls_are_bounded(self):
         call={'id':'x','function':{'name':'web_search','arguments':'{"query":"test"}'}}
