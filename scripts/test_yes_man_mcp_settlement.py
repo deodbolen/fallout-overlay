@@ -18,6 +18,8 @@ from yes_man_mcp_runtime import build_tool_mapping, model_tool_definitions
 
 
 OWNER={'request_id':'1'*32,'stage_id':'2'*32,'preparation_id':'3'*32}
+SETTLED_NOTICE={'role':'notice',
+                'content':'Policy MCP decision/result received; no business success is inferred.'}
 
 
 def outcome(*,certainty='definitely_not_sent',cleanup='complete',confirmed=True,
@@ -157,7 +159,7 @@ class SettlementLedgerTests(unittest.TestCase):
 
 
 class SettlementUITests(unittest.TestCase):
-    def run_activity(self,value,*,other_guard=False,late=False,start_owner=OWNER):
+    def run_activity(self,value,*,other_guard=False,late=False,start_owner=OWNER,expected_notices=()):
         captured={}
         original=ui._begin_request
         def begin(nav):
@@ -181,7 +183,7 @@ class SettlementUITests(unittest.TestCase):
             transport=stack.enter_context(patch('yes_man_mcp_runtime.create_runtime_transport',
                 side_effect=AssertionError('Settlement tests cannot create transports.')))
             nav,_,_,standard_calls=thinking.ThinkingIndicatorTests().run_chat(
-                ['h','i','\n','finish','\x00','\x1b'])
+                ['h','i','\n','finish','\x00','\x1b'],expected_notices=expected_notices)
             if late:
                 self.assertTrue(ui._execution_state(nav)['uncertain'])
                 captured['activity']('settled',deepcopy(value))
@@ -192,8 +194,9 @@ class SettlementUITests(unittest.TestCase):
         return ui._execution_state(nav)['uncertain']
 
     def test_correlated_non_send_error_does_not_latch_guard(self):
-        self.assertFalse(self.run_activity(outcome()))
-        self.assertFalse(self.run_activity(outcome(origin='local_preflight',cleanup='not_started',invocation=None)))
+        self.assertFalse(self.run_activity(outcome(),expected_notices=[SETTLED_NOTICE]))
+        self.assertFalse(self.run_activity(outcome(origin='local_preflight',cleanup='not_started',invocation=None),
+                                           expected_notices=[SETTLED_NOTICE]))
 
     def test_pending_uncertain_missing_or_conflicting_evidence_latches(self):
         conflicting=outcome(); conflicting['settlement']['preparation_id']='9'*32
@@ -206,7 +209,7 @@ class SettlementUITests(unittest.TestCase):
         self.assertTrue(self.run_activity(outcome(),start_owner={}))
 
     def test_another_invocations_existing_guard_is_never_cleared(self):
-        self.assertTrue(self.run_activity(outcome(),other_guard=True))
+        self.assertTrue(self.run_activity(outcome(),other_guard=True,expected_notices=[SETTLED_NOTICE]))
 
     def test_late_clean_callback_cannot_clear_latched_guard(self):
         self.assertTrue(self.run_activity(outcome(),late=True))

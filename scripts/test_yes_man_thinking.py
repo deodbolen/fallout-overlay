@@ -14,7 +14,7 @@ from text_entry import TextField
 
 
 class ThinkingIndicatorTests(unittest.TestCase):
-    def run_chat(self, actions, response='New answer'):
+    def run_chat(self, actions, response='New answer', *, expected_notices=()):
         history = [{'role': 'user', 'content': 'Earlier question'},
                    {'role': 'assistant', 'content': 'Earlier answer'}]
         # Identical text can be legitimate historical data. It must not be
@@ -67,7 +67,10 @@ class ThinkingIndicatorTests(unittest.TestCase):
             for job in jobs: job()
             calls = reply.call_count
         self.assertEqual(nav.yes_man_messages[:2], history)
-        self.assertEqual([row for row in nav.yes_man_display_messages if row['role'] == 'notice'], [legitimate])
+        # Callers must enumerate exact additional notices; retain the original
+        # indicator-like historical notice and reject all unexpected notices.
+        self.assertEqual([row for row in nav.yes_man_display_messages if row['role'] == 'notice'],
+                         [legitimate] + deepcopy(list(expected_notices)))
         return nav, frames, contexts, calls
 
     def test_success_removes_only_the_request_indicator(self):
