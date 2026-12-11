@@ -48,14 +48,20 @@ class DashboardTests(unittest.TestCase):
         navigator=Navigator(screen); navigator.sound=Mock()
         navigator.dashboard=Mock()
         navigator.dashboard.lines.return_value=['CPU TOTAL','RAM']
+        self.assertEqual(navigator.rows()[0],'clock')
+        navigator.dashboard.lines.assert_not_called()
+        self.assertTrue(navigator.switch_home_page(curses.KEY_RIGHT))
         self.assertEqual(navigator.rows()[0],'dashboard')
         self.assertEqual(navigator.rows()[2],['CPU TOTAL','RAM'])
+        navigator.dashboard.lines.assert_called_with(120)
         self.assertTrue(navigator.switch_home_page(curses.KEY_LEFT))
         self.assertEqual(navigator.rows()[0],'clock')
         self.assertTrue(navigator.switch_home_page(curses.KEY_RIGHT))
         self.assertEqual(navigator.rows()[0],'dashboard')
-        navigator.section=1
+        navigator.section=navigator.sections.index('DATA')
         self.assertFalse(navigator.switch_home_page(curses.KEY_RIGHT))
+        self.assertFalse(navigator.switch_home_page(curses.KEY_LEFT))
+        self.assertEqual(navigator.home_index,1)
 
 
 if __name__=='__main__': unittest.main()
