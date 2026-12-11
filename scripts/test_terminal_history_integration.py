@@ -62,7 +62,7 @@ class TerminalHistoryIntegrationTests(unittest.TestCase):
                 return path.read_text()
 
             try:
-                expect('[SYSTEM]')
+                expect('HOME // [CLOCK]')
                 for heading in ('[DATA]','[SSH]','[TERMINAL]'):
                     send(b'\x1bOQ');expect(heading)
                 send(b'\r');expect('Session 1/1')
