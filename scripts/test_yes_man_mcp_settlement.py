@@ -162,9 +162,9 @@ class SettlementUITests(unittest.TestCase):
     def run_activity(self,value,*,other_guard=False,late=False,start_owner=OWNER,expected_notices=()):
         captured={}
         original=ui._begin_request
-        def begin(nav):
+        def begin(nav, *, expected_mode=None):
             captured['nav']=nav
-            return original(nav)
+            return original(nav, expected_mode=expected_mode)
         def execute(config,messages,*,context,**capabilities):
             activity=capabilities['policy_execution_activity']
             captured['activity']=activity
