@@ -55,6 +55,11 @@ def _outcome_fields(call,request_id,stage_id,preparation_id):
         verified=checked_runtime_verification(call['definition_verification'])
         if verified['classification']['classification']!=label: raise ValueError
     elif label!='unknown': raise ValueError
+    if 'cleanup_confirmed' in call and type(call['cleanup_confirmed']) is not bool: raise ValueError
+    if call.get('cleanup_state') not in (None,'not_started','pending','complete'): raise ValueError
+    if 'settlement' in call:
+        from yes_man_mcp_settlement import checked_settlement
+        checked_settlement(call,{'request_id':request_id,'stage_id':stage_id,'preparation_id':preparation_id})
     return {key:call[key] for key in ('execution_certainty','response_kind','application_error','application_status')}
 
 
@@ -132,6 +137,7 @@ class _OperationLedger:
                     evidence_state='unavailable',invocation_id='0'*32)
                 terminal.update(operation_classification='modifying',
                     classification_ref=dict(reference,field='definition_verification'))
+                terminal['settlement_ref']=dict(reference,field='settlement')
                 terminal_reserve.append(terminal)
                 if opened: terminal_reserve.append(dict(terminal,revision=head['revision']+2))
             elif opened: terminal_reserve.append(terminal)
@@ -181,6 +187,7 @@ class _OperationLedger:
             'outcome_ref':None,'evidence_ref':None,'evidence_state':'not_available',
             'observed_status':None,
             'operation_classification':'unknown','classification_ref':None,
+            'settlement_ref':None,
             'dependencies':dependencies,'dependency_validation':'unvalidated' if dependencies else 'not_required',
             'dependency_check':None,
             'reason':None,'outcome_unresolved':False})
@@ -283,6 +290,11 @@ class _OperationLedger:
                       {'success':'completed','denied':'denied','error':'failed','cancelled':'cancelled'}[status])
             reference={'stage_id':record['stage_id'],'outcome_index':position}
             record.update(_classification_fields(call,reference,record))
+            from yes_man_mcp_settlement import checked_settlement
+            try:
+                checked_settlement(call)
+                record['settlement_ref']=dict(reference,field='settlement')
+            except ValueError: record['settlement_ref']=None
             evidence_ref=None; evidence_state='unavailable'
             if 'model_evidence' in call:
                 from yes_man_policy_result_evidence import checked_result_evidence
@@ -291,7 +303,9 @@ class _OperationLedger:
                 evidence_state=evidence['completeness']
             record.update(state=terminal,completion_state=status,execution_certainty=certainty,response_kind=kind,
                 application_error=error,application_status=app,outcome_ref=reference,
-                evidence_ref=evidence_ref,evidence_state=evidence_state,outcome_unresolved=certainty=='uncertain_send')
+                evidence_ref=evidence_ref,evidence_state=evidence_state,
+                outcome_unresolved=(record['settlement_ref'] is None or certainty=='uncertain_send' or
+                    (certainty=='confirmed_response' and status!='success')))
             if record['invocation_id'] is None and call.get('invocation_id') is not None:
                 invocation=_token(call['invocation_id'])
                 if any(other['operation_id']!=operation_id and other['invocation_id']==invocation for other in self._heads()):
@@ -337,14 +351,18 @@ class _OperationLedger:
             record=deepcopy(head)
             terminal=('not_attempted' if head['state']=='planned' else
                       'cancelled' if reason=='user_cancelled' else 'failed')
+            no_send_settled=(head['execution_certainty']=='definitely_not_sent' and
+                type(head['outcome_ref']) is dict and
+                head.get('settlement_ref')==dict(head['outcome_ref'],field='settlement'))
             record.update(revision=head['revision']+1,state=terminal,
-                          reason=reason,outcome_unresolved=head['submitted'])
+                          reason=reason,outcome_unresolved=head['submitted'] and not no_send_settled)
             self._append(record)
 
     def observe_outcome(self,snapshot,operation_id):
         """Append one immutable observation, including after failure/cancellation.
 
-        Never reopen a terminal operation or clear unresolved cleanup. Prior
+        Never reopen a terminal operation. Only correlated, confirmed cleanup
+        of a definitely-not-sent attempt settles its unresolved flag. Prior
         records remain intact; later complete() still owns normal finalization.
         """
         index=self._latest.get(operation_id)
@@ -356,6 +374,11 @@ class _OperationLedger:
         fields=_outcome_fields(call,self._request_id,record['stage_id'],record['preparation_id'])
         reference={'stage_id':stage['id'],'outcome_index':0}
         fields.update(_classification_fields(call,reference,record))
+        from yes_man_mcp_settlement import checked_settlement, settled_without_send
+        try:
+            checked_settlement(call)
+            fields['settlement_ref']=dict(reference,field='settlement')
+        except ValueError: fields['settlement_ref']=None
         if record['outcome_ref'] is not None:
             if record['outcome_ref']!=reference or record['observed_status']!=call['status'] or any(
                     record[key]!=value for key,value in fields.items()): raise ValueError
@@ -365,6 +388,7 @@ class _OperationLedger:
         record.update(fields,revision=record['revision']+1,observed_status=call['status'],
             outcome_ref=reference,evidence_ref=dict(reference,field='model_evidence'),
             evidence_state=evidence['completeness'])
+        if settled_without_send(call): record['outcome_unresolved']=False
         if call.get('invocation_id') is not None:
             invocation=_token(call['invocation_id'])
             if record['invocation_id'] is not None and record['invocation_id']!=invocation: raise ValueError

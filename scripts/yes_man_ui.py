@@ -1454,6 +1454,7 @@ def chat(nav):
                          discovery_cache=discovery_cache,discovery_cache_lock=discovery_cache_lock):
                     mcp_pending=False
                     diagnostic_outcome=None
+                    expected_execution_owner=None
                     try:
                         context.raise_if_cancelled()
                         capabilities={}
@@ -1522,21 +1523,32 @@ def chat(nav):
                             capabilities['manual_mcp_call']=manual
                         if context.execution_mode==execution_mode.POLICY:
                             def policy_execution_activity(phase,outcome):
-                                nonlocal mcp_pending,diagnostic_outcome
+                                nonlocal mcp_pending,diagnostic_outcome,expected_execution_owner
                                 if phase=='started':
                                     with mode_state['lock']:
                                         if mode_state['uncertain']:
                                             guard_event(nav,context,'existing_guard',None,True)
                                             raise ValueError('An unresolved MCP operation blocks new execution. Restart before trying another operation.')
                                         mcp_pending=True
+                                    from yes_man_mcp_settlement import execution_owner
+                                    try: expected_execution_owner=execution_owner(outcome)
+                                    except ValueError: expected_execution_owner=None
                                 elif phase=='settled':
                                     known=isinstance(outcome,dict)
                                     certainty=outcome.get('execution_certainty') if known else None
                                     state=outcome.get('status') if known else None
                                     diagnostic_outcome=({key:outcome.get(key) for key in
-                                        ('invocation_id','status','execution_certainty')} if known else None)
-                                    resolved=((state=='success' and certainty=='confirmed_response') or
-                                              (state=='denied' and certainty=='definitely_not_sent'))
+                                        ('invocation_id','status','execution_certainty','cleanup_state','cleanup_confirmed')} if known else None)
+                                    cleanup_verified=False
+                                    if known and expected_execution_owner is not None:
+                                        from yes_man_mcp_settlement import checked_settlement
+                                        try:
+                                            checked_settlement(outcome,expected_execution_owner)
+                                            cleanup_verified=True
+                                        except ValueError: pass
+                                    resolved=(cleanup_verified and
+                                        (certainty=='definitely_not_sent' or
+                                         (state=='success' and certainty=='confirmed_response')))
                                     mcp_pending=not resolved
                                     if mcp_pending:
                                         with mode_state['lock']:

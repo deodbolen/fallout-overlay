@@ -13,10 +13,10 @@ def retained_outcome(outcome):
             'request_id','stage_id','preparation_id')
     record={key:outcome[key] for key in fields}
     if 'mcp_status' in outcome: record['mcp_status']=deepcopy(outcome['mcp_status'])
-    for key in ('definition_verification','operation_classification'):
+    for key in ('definition_verification','operation_classification','cleanup_state','cleanup_confirmed','settlement',
+                'invocation_id'):
         if key in outcome: record[key]=deepcopy(outcome[key])
     _outcome_fields(record,record['request_id'],record['stage_id'],record['preparation_id'])
-    if 'invocation_id' in outcome: record['invocation_id']=outcome['invocation_id']
     record['model_evidence']=prepare_result_evidence(outcome)
     record['summary']='Untrusted redacted result evidence is '+record['model_evidence']['completeness']+'. A response is not proof of business success.'
     return record
@@ -34,6 +34,7 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
              'submitted':False,'execution_certainty':None,'application_status':None,
              'application_error':None,'outcome_ref':None,'evidence_completeness':'unavailable',
              'unresolved_execution':False,'business_success_verified':False,'mcp_status':None,
+             'cleanup_state':None,'cleanup_confirmed':False,
              'operation_classification':'unknown','classification_ref':None}
         if operation is not None:
             row.update(operation_id=operation['operation_id'],submitted=operation['submitted'],
@@ -51,6 +52,8 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
                     row.update(execution_certainty=call['execution_certainty'],application_status=call['application_status'],
                                application_error=call['application_error'],outcome_ref=deepcopy(reference),
                                evidence_completeness=evidence['completeness'])
+                    row.update(cleanup_state=call.get('cleanup_state'),
+                               cleanup_confirmed=call.get('cleanup_confirmed') is True)
                     if 'mcp_status' in call: row['mcp_status']=deepcopy(call['mcp_status'])
                 except Exception:
                     call=None
@@ -87,6 +90,10 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
         elif row['state']=='cancelled' and not row['submitted']: label='cancelled before submission'
         if row['execution_certainty']=='confirmed_response' and row['state']!='completed':
             label+='; confirmed response retained'
+        if row['execution_certainty']=='definitely_not_sent':
+            label+='; definitely not sent'
+            if row['cleanup_confirmed'] and not row['unresolved_execution']:
+                label+='; cleanup confirmed'
         if row['evidence_completeness'] in ('omitted','unavailable') and row['outcome_ref'] is not None:
             label+='; result evidence '+row['evidence_completeness']
         if row['unresolved_execution']: label+='; unresolved-execution guard retained'

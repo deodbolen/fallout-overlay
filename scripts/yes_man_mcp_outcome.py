@@ -32,6 +32,11 @@ class McpExecutionEvidence:
         self._protocol_version=None
         self._mcp_status=None
         self._definition_verification=None
+        self._cleanup_state='not_started'
+
+    def _cleanup_finished(self,confirmed):
+        with self._lock:
+            self._cleanup_state='complete' if confirmed is True else 'pending'
 
     def _verified_definition(self,record):
         from copy import deepcopy
@@ -49,6 +54,7 @@ class McpExecutionEvidence:
         with self._lock:
             if self._claimed: raise ValueError('MCP execution evidence is already in use.')
             self._claimed=True
+            self._cleanup_state='pending'
 
     def _attempt(self):
         with self._lock:
@@ -70,7 +76,7 @@ class McpExecutionEvidence:
     def snapshot(self):
         with self._lock:
             result={'execution_certainty':self._certainty,'response_kind':self._response_kind,
-                    'application_error':self._application_error}
+                    'application_error':self._application_error,'cleanup_state':self._cleanup_state}
             if self._mcp_status is not None: result['mcp_status']=dict(self._mcp_status)
             if self._definition_verification is not None:
                 from copy import deepcopy

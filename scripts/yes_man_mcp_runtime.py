@@ -138,8 +138,12 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     invocation_id = uuid.uuid4().hex
     request_context = context if context is not None else RequestContext()
     lock = threading.Lock()
-    state = {'completed': False, 'attempted': False, 'approval_handled': False}
+    state = {'completed': False, 'attempted': False, 'approval_handled': False,'approval_settled':True}
     evidence=McpExecutionEvidence()
+    def approval_cleanup(approval):
+        try: settled=approval is None or approval.state in ('consumed','denied','cancelled')
+        except Exception: settled=False
+        with lock: state['approval_settled']=settled
     def mark(phase,reason):
         if callable(_diagnostics):
             try: _diagnostics(phase,reason)
@@ -154,6 +158,9 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             outcome = {'invocation_id': invocation_id, 'status': status}
             if include_execution_evidence:
                 outcome.update(evidence.snapshot())
+                with lock:
+                    outcome['cleanup_confirmed']=(state['approval_settled'] and
+                        outcome['cleanup_state'] in ('not_started','complete'))
             try:
                 if request_context.is_cancelled():
                     outcome['status'] = 'cancelled'
@@ -164,7 +171,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             elif outcome['status'] == 'error':
                 outcome['error'] = 'MCP invocation could not be completed or authorized.'
             continuity_event('coordinator_outcome','observed','outcome_received',context=request_context,
-                             outcome=dict(evidence.snapshot(),status=outcome['status'],invocation_id=invocation_id))
+                             outcome=dict(evidence.snapshot(),status=outcome['status'],invocation_id=invocation_id,
+                                          cleanup_confirmed=outcome.get('cleanup_confirmed',False)))
             on_complete(outcome)
             return False
         schedule(deliver)
@@ -209,12 +217,15 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                                             **({'_diagnostics':_diagnostics} if _diagnostics is not None else {}),
                                             **({'pre_dispatch_guard':pre_dispatch_guard}
                                                if pre_dispatch_guard is not None else {}))
+            approval_cleanup(approval)
             complete('success', result)
         except RequestCancelled:
             if approval_only and approval is not None: approval.cancel()
+            approval_cleanup(approval)
             complete('cancelled')
         except Exception:
             if approval_only and approval is not None: approval.cancel()
+            approval_cleanup(approval)
             complete('error')
 
     def start_worker(work):
@@ -236,6 +247,7 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
             approval = InvocationApproval(invocation_id, model_tool_name,
                                           authorization['server_id'],
                                           authorization['tool_name'], proposed)
+            with lock: state['approval_settled']=False
             # Names are display-only; resolve the server label from local
             # storage, never from model arguments or tool-provided metadata.
             from mcp_servers import load, validate_server
@@ -251,14 +263,17 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
                     request_context.raise_if_cancelled()
                     if returned is not approval or approved is not True or approval.state != 'approved':
                         approval.cancel()
+                        approval_cleanup(approval)
                         complete('denied')
                         return
                     start_worker(lambda: execute(authorization, approval))
                 except RequestCancelled:
                     approval.cancel()
+                    approval_cleanup(approval)
                     complete('cancelled')
                 except Exception:
                     approval.cancel()
+                    approval_cleanup(approval)
                     complete('error')
 
             mark('approval','approval_request_or_decision_failed')
@@ -445,6 +460,7 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
         raise evidence._attach(RuntimeError('MCP tool invocation failed or was not authorized.')) from None
     finally:
         if continuity is not None: continuity.close()
+        cleanup_confirmed=True
         if transport is not None:
             unwinding = sys.exc_info()[0] is not None
             close = getattr(transport, 'close', None)
@@ -452,8 +468,10 @@ def invoke_authorized_tool(model_tool_name, arguments, tool_mapping, context=Non
                 try:
                     close()
                 except Exception:
+                    cleanup_confirmed=False
                     if not unwinding:
                         raise evidence._attach(RuntimeError('MCP transport cleanup failed; invocation outcome may be unknown.')) from None
+        evidence._cleanup_finished(cleanup_confirmed)
 
 
 def create_runtime_transport(server):

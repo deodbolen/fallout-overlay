@@ -389,7 +389,7 @@ class PolicyMcpExecutionPreparation:
         completion_lock=threading.Lock()
         completed=False
 
-        def deliver(raw):
+        def deliver(raw,*,local_preflight=False):
             nonlocal completed
             with completion_lock:
                 if completed: return
@@ -400,6 +400,7 @@ class PolicyMcpExecutionPreparation:
                 mark('dispatcher_response','transport_or_response_rejected')
             outcome={'status':'error','execution_certainty':'uncertain_send',
                      'response_kind':None,'application_error':None,'application_status':'unknown',
+                     'cleanup_state':None,'cleanup_confirmed':False,
                      'request_id':stored['request_id'],'stage_id':stored['stage_id'],
                      'preparation_id':stored['preparation_id']}
             if sequential: outcome['operation_classification']='unknown'
@@ -433,6 +434,12 @@ class PolicyMcpExecutionPreparation:
                     outcome['mcp_status']=protocol_status
                 invocation_id=raw.get('invocation_id')
                 if type(invocation_id) is str and invocation_id: outcome['invocation_id']=invocation_id
+                if local_preflight:
+                    outcome.update(cleanup_state='not_started',cleanup_confirmed=True)
+                elif raw.get('cleanup_state') in ('not_started','pending','complete'):
+                    outcome['cleanup_state']=raw['cleanup_state']
+                    outcome['cleanup_confirmed']=(raw.get('cleanup_confirmed') is True and
+                                                  raw['cleanup_state'] in ('not_started','complete'))
                 if outcome['status']=='denied' and certainty!='definitely_not_sent': raise ValueError
                 if context.is_cancelled(): outcome['status']='cancelled'
                 if outcome['status']=='success':
@@ -462,6 +469,13 @@ class PolicyMcpExecutionPreparation:
                 outcome.pop('result',None)
             if outcome['status']=='error':
                 outcome['error']='Policy MCP invocation failed or its outcome could not be confirmed. No retry was attempted.'
+            if outcome['cleanup_confirmed']:
+                try:
+                    from yes_man_mcp_settlement import make_settlement
+                    outcome['settlement']=make_settlement(outcome,'local_preflight' if local_preflight else 'coordinator')
+                except ValueError:
+                    # Missing/conflicting correlation is never cleanup authority.
+                    outcome['cleanup_confirmed']=False
             from yes_man_mcp_response_diagnostics import continuity_event
             continuity_event('policy_outcome','observed','outcome_received',context=context,outcome=outcome,
                 policy_request_id=stored['request_id'],stage_id=stored['stage_id'],preparation_id=stored['preparation_id'])
@@ -477,9 +491,9 @@ class PolicyMcpExecutionPreparation:
                 self._outcomes.append({key:value for key,value in outcome.items() if key!='result'})
             on_complete(outcome)
 
-        def schedule_failure(raw):
+        def schedule_failure(raw,*,local_preflight=False):
             def finish():
-                deliver(raw)
+                deliver(raw,local_preflight=local_preflight)
                 return False
             if schedule is None:
                 from gi.repository import GLib
@@ -527,7 +541,8 @@ class PolicyMcpExecutionPreparation:
                 outcome={'status':'cancelled' if context.is_cancelled() else 'error',
                          'execution_certainty':'definitely_not_sent'})
             schedule_failure({'status':'cancelled' if context.is_cancelled() else 'error',
-                              'execution_certainty':'definitely_not_sent','response_kind':None,'application_error':None})
+                              'execution_certainty':'definitely_not_sent','response_kind':None,'application_error':None},
+                             local_preflight=True)
             return None
         try:
             from yes_man_mcp_runtime import coordinate_tool_invocation

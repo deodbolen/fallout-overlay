@@ -92,7 +92,7 @@ events. Receipt/digest comparisons are Boolean observations only.
 | runtime_publish | Invalid complete snapshot, summary mismatch, changed saved configuration/generation or cache memory limit |
 | runtime_consume | Spent owner, unavailable verification, wrong transport/identity, expired deadline, stale receipt/digest or invalid classification evidence |
 | coordinator_outcome / policy_outcome | Actual status and dispatch certainty, including definitely_not_sent, confirmed_response and uncertain_send |
-| guard_settlement | Whether the UI received a settlement and retained cleanup_pending |
+| guard_settlement | Whether the UI received a settlement and retained cleanup_pending; cleanup_state and cleanup_confirmed are independent of dispatch certainty |
 | guard_latch / guard_blocked | New latch versus retained latch; error, cancellation, uncertainty, unconfirmed settlement, worker cleanup or an existing guard |
 | ledger_unresolved | Logical ledger submission/retention, separately from the navigator guard and actual tools/call certainty |
 
@@ -116,12 +116,15 @@ be reconstructed. This map is diagnostic-only and never clears execution state.
 A stale-receipt failure can now be recognized as cache_state=complete with
 generation_match=false and/or capture_match=false, followed by a
 receipt_generation rejection. If it occurs before coordinator submission,
-policy_outcome reports definitely_not_sent without an invocation ID. A subsequent
-UI guard_latch with reason=settled_error records the conservative latching
-decision explicitly. A correctly delivered denial instead reports denied /
-definitely_not_sent and guard_settlement cleanup_pending=false, without a new
-guard latch. Ledger unresolved records can still exist before a network send;
-their labels are not proof of uncertain transport execution.
+policy_outcome reports definitely_not_sent without an invocation ID. A correlated
+local-preflight settlement now also confirms cleanup_state=not_started and
+cleanup_confirmed=true; guard_settlement then reports cleanup_pending=false
+without creating a new latch. A correctly correlated denial can similarly
+settle after approval cleanup. Missing cleanup proof or conflicting ownership
+still latches conservatively. Existing guards are never blanket-cleared.
+Ledger unresolved records can still exist before a network send; their labels
+are not proof of uncertain transport execution. See
+[certainty-aware settlement](yes-man-mcp-settlement.md).
 
 Enable diagnostics before reproducing to preserve the first latch event. Output
 is process-local and records observed branches, not remote business success or

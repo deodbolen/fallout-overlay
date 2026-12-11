@@ -239,7 +239,7 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
                                        expected_snapshot=state.snapshot())
             state.transition_operation(identity,'submit',{'invocation_id':None},expected_snapshot=state.snapshot())
             mark('execution_submission','execution_or_delivery_rejected')
-            execution_activity('started',None); pending=True
+            execution_activity('started',{key:prepared[key] for key in ('request_id','stage_id','preparation_id')}); pending=True
             execution=policy_prepared_call(owner,prepared,lambda:discovery_metadata,context,
                                            on_approval=approval_handler,_diagnostics=mark)
             observed={key:execution.get(key) for key in ('execution_certainty','response_kind','application_error')}
@@ -414,7 +414,7 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         prepared=owner.propose(handoff,expected['task'],discovery_metadata,_single_execution=True,_diagnostics=mark)
         context.raise_if_cancelled()
         mark('execution_submission','submission_or_lifecycle_rejected')
-        execution_activity('started',None)
+        execution_activity('started',{key:prepared[key] for key in ('request_id','stage_id','preparation_id')})
         started=True
         execution=policy_prepared_call(owner,prepared,lambda:discovery_metadata,context,
                                        on_approval=approval_handler,_diagnostics=mark)
@@ -426,6 +426,8 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         safe={key:execution[key] for key in ('status','execution_certainty','response_kind','application_error',
                 'application_status','request_id','stage_id','preparation_id')}
         if 'mcp_status' in execution: safe['mcp_status']=deepcopy(execution['mcp_status'])
+        for key in ('cleanup_state','cleanup_confirmed','settlement','invocation_id'):
+            if key in execution: safe[key]=deepcopy(execution[key])
         observed=deepcopy(safe)
         execution_activity('settled',execution)
         settled=True

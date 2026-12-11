@@ -87,9 +87,12 @@ def continuity_event(subphase,result,reason,*,context=None,outcome=None,**fields
         if type(outcome) is dict:
             data.update(_correlation(context,invocation_id=outcome.get('invocation_id')))
             for key,allowed in (('status',('success','error','denied','cancelled')),
-                                ('execution_certainty',('definitely_not_sent','confirmed_response','uncertain_send'))):
+                                ('execution_certainty',('definitely_not_sent','confirmed_response','uncertain_send')),
+                                ('cleanup_state',('not_started','pending','complete'))):
                 value=outcome.get(key)
                 data[key]=value if type(value) is str and value in allowed else None
+            if type(outcome.get('cleanup_confirmed')) is bool:
+                data['cleanup_confirmed']=outcome['cleanup_confirmed']
         for key in ('receipt_present','cache_available','generation_match','capture_match','connection_match',
                     'server_match','tool_present','schema_match','description_match','digest_match',
                     'already_latched','cleanup_pending','outcome_unresolved','deadline_valid',
@@ -201,11 +204,14 @@ def result_boundary(boundary,result,outcome=None):
             for key,allowed in (
                 ('status',('success','error','denied','cancelled')),
                 ('execution_certainty',('definitely_not_sent','confirmed_response','uncertain_send')),
+                ('cleanup_state',('not_started','pending','complete')),
                 ('response_kind',('result','jsonrpc_error')),
                 ('application_status',('unknown','reported_error','no_mcp_error_reported'))):
                 value=outcome.get(key)
                 fields[key]=value if type(value) is str and value in allowed else None
             fields['application_error']=_field(outcome,'application_error')
+            if type(outcome.get('cleanup_confirmed')) is bool:
+                fields['cleanup_confirmed']=outcome['cleanup_confirmed']
             if 'mcp_status' in outcome:
                 from yes_man_mcp_status import checked_mcp_status
                 fields['mcp_status']=checked_mcp_status(outcome['mcp_status'])
