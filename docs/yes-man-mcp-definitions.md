@@ -104,8 +104,9 @@ II-G-FIX-06 adds an optional runtime continuity boundary on the existing
 coordinator/dispatcher; see `yes-man-mcp-definition-continuity.md`. It atomically
 claims the old receipt, scans complete definitions on the initialized runtime
 transport and requires exact digest/generation matching before tools/call.
-Existing live callers do not opt into it yet. Classification and continuation
-integration remain disabled.
+II-G-FIX-07 opts sequential callers into it and retains administrator
+classification as evidence; see `yes-man-mcp-live-classification.md`.
+Classification-based continuation eligibility remains disabled.
 
 No tests, checks, syntax validation, launches, live discovery or test-file
 changes were performed. Independent validation remains required.

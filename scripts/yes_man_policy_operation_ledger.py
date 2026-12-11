@@ -48,7 +48,30 @@ def _outcome_fields(call,request_id,stage_id,preparation_id):
         expected={'omitted':None,'false':False,'true':True,'malformed':None}
         field=protocol['is_error_field']
         if field in expected and error is not expected[field]: raise ValueError
+    label=call.get('operation_classification','unknown')
+    if type(label) is not str or label not in ('read_only','modifying','unknown'): raise ValueError
+    if 'definition_verification' in call:
+        from yes_man_mcp_definition_continuity import checked_runtime_verification
+        verified=checked_runtime_verification(call['definition_verification'])
+        if verified['classification']['classification']!=label: raise ValueError
+    elif label!='unknown': raise ValueError
     return {key:call[key] for key in ('execution_certainty','response_kind','application_error','application_status')}
+
+
+def _classification_fields(call,reference,record):
+    label=call.get('operation_classification','unknown')
+    verification=call.get('definition_verification')
+    if verification is None:
+        if label!='unknown': raise ValueError
+        return {'operation_classification':'unknown','classification_ref':None}
+    from yes_man_mcp_definition_continuity import checked_runtime_verification
+    verified=checked_runtime_verification(verification)
+    binding=record['tool_mapping'][record['execution_target']]
+    if (verified['model_tool_name']!=record['execution_target'] or
+            verified['server_id']!=binding['server_id'] or verified['tool_name']!=binding['tool_name'] or
+            verified['classification']['classification']!=label): raise ValueError
+    return {'operation_classification':label,
+            'classification_ref':dict(reference,field='definition_verification')}
 
 
 def _pointer(value):
@@ -105,6 +128,8 @@ class _OperationLedger:
                     application_status='no_mcp_error_reported',application_error=False,observed_status='cancelled',
                     outcome_ref=reference,evidence_ref=dict(reference,field='model_evidence'),
                     evidence_state='unavailable',invocation_id='0'*32)
+                terminal.update(operation_classification='modifying',
+                    classification_ref=dict(reference,field='definition_verification'))
                 terminal_reserve.append(terminal)
                 if opened: terminal_reserve.append(dict(terminal,revision=head['revision']+2))
             elif opened: terminal_reserve.append(terminal)
@@ -143,6 +168,7 @@ class _OperationLedger:
             'execution_certainty':None,'response_kind':None,'application_error':None,'application_status':None,
             'outcome_ref':None,'evidence_ref':None,'evidence_state':'not_available',
             'observed_status':None,
+            'operation_classification':'unknown','classification_ref':None,
             'dependencies':dependencies,'dependency_validation':'unvalidated' if dependencies else 'not_required',
             'dependency_check':None,
             'reason':None,'outcome_unresolved':False})
@@ -244,6 +270,7 @@ class _OperationLedger:
             terminal=('uncertain' if certainty=='uncertain_send' else
                       {'success':'completed','denied':'denied','error':'failed','cancelled':'cancelled'}[status])
             reference={'stage_id':record['stage_id'],'outcome_index':position}
+            record.update(_classification_fields(call,reference,record))
             evidence_ref=None; evidence_state='unavailable'
             if 'model_evidence' in call:
                 from yes_man_policy_result_evidence import checked_result_evidence
@@ -316,6 +343,7 @@ class _OperationLedger:
         call=stage['output']['mcp_outcomes'][0]
         fields=_outcome_fields(call,self._request_id,record['stage_id'],record['preparation_id'])
         reference={'stage_id':stage['id'],'outcome_index':0}
+        fields.update(_classification_fields(call,reference,record))
         if record['outcome_ref'] is not None:
             if record['outcome_ref']!=reference or record['observed_status']!=call['status'] or any(
                     record[key]!=value for key,value in fields.items()): raise ValueError

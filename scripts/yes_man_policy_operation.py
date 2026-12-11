@@ -247,6 +247,16 @@ def run_two_policy_operations(messages,selected_policy,context,plan,discovery_me
                 raise ValueError
             safe=state.retain_sequence_outcome(execution)
             outcomes.append(safe)
+            verification=safe.get('definition_verification')
+            if verification is not None:
+                # Roll only this request's receipt forward. The model-facing
+                # catalog and original schemas stay pinned and are rechecked.
+                discovery_metadata=deepcopy(discovery_metadata)
+                server_id=verification['server_id']
+                if (discovery_metadata[server_id]['complete_definition_receipt']!=verification['source_receipt'] or
+                        discovery_metadata[server_id]['connection_identity']!=verification['connection_identity']):
+                    raise ValueError
+                discovery_metadata[server_id]['complete_definition_receipt']=deepcopy(verification['runtime_receipt'])
             execution_activity('settled',execution); pending=False
             context.raise_if_cancelled()
             if execution['status']=='cancelled': context.cancel(); raise RequestCancelled('Request cancelled.')

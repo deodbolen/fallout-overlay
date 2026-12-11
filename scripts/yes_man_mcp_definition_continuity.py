@@ -1,5 +1,6 @@
 """One-use same-runtime-transport definition verification, never authorization."""
 from copy import deepcopy
+import re
 import time
 
 from yes_man_mcp_definitions import (claim_runtime_definition, connection_identity,
@@ -10,6 +11,35 @@ from yes_man_mcp_status import SUPPORTED_VERSIONS
 MAX_PAGES=10
 VERIFICATION_SECONDS=20
 _ERROR='MCP runtime definition continuity could not be verified.'
+
+
+def checked_runtime_verification(value):
+    """Historical receipt validation; no need to reopen invalidated snapshots."""
+    keys={'server_id','tool_name','model_tool_name','connection_identity','definition_digest',
+          'protocol_version','source_receipt','runtime_receipt','classification'}
+    if type(value) is not dict or set(value)!=keys: raise ValueError(_ERROR)
+    for key in ('server_id','tool_name','model_tool_name'):
+        if type(value[key]) is not str or not value[key] or len(value[key])>256 or not value[key].isprintable():
+            raise ValueError(_ERROR)
+    for key in ('connection_identity','definition_digest'):
+        if type(value[key]) is not str or re.fullmatch(r'[0-9a-f]{64}',value[key]) is None: raise ValueError(_ERROR)
+    if value['protocol_version'] not in SUPPORTED_VERSIONS: raise ValueError(_ERROR)
+    for key in ('source_receipt','runtime_receipt'):
+        receipt=value[key]
+        if (type(receipt) is not dict or
+                set(receipt)!={'server_id','connection_identity','refresh_id','capture_id'} or
+                receipt['server_id']!=value['server_id'] or receipt['connection_identity']!=value['connection_identity']):
+            raise ValueError(_ERROR)
+        for field in ('refresh_id','capture_id'):
+            if type(receipt[field]) is not str or re.fullmatch(r'[0-9a-f]{32}',receipt[field]) is None: raise ValueError(_ERROR)
+    if value['source_receipt']['refresh_id']==value['runtime_receipt']['refresh_id']: raise ValueError(_ERROR)
+    from yes_man_mcp_classification import checked_classification_evidence
+    classification=checked_classification_evidence(value['classification'])
+    binding=classification['binding']
+    if binding is not None and (binding['server_id']!=value['server_id'] or binding['tool_name']!=value['tool_name'] or
+            binding['server_binding']!=value['connection_identity'] or binding['definition_digest']!=value['definition_digest']):
+        raise ValueError(_ERROR)
+    return deepcopy(value)
 
 
 class RuntimeDefinitionContinuity:
@@ -90,7 +120,9 @@ class RuntimeDefinitionContinuity:
                     server['id']!=self._server_id or connection_identity(server)!=self._connection): raise ValueError
             record=require_definition(self._verified['runtime_receipt'],self._tool_name)
             if record['definition_digest']!=self._claim['definition_digest']: raise ValueError
-            return deepcopy(self._verified)
+            from yes_man_mcp_classification import classification_evidence
+            self._verified['classification']=classification_evidence(server,record['definition'])
+            return checked_runtime_verification(self._verified)
         except Exception:
             reject_refresh(self._server_id,self._claim['refresh_id'])
             if context is not None: context.raise_if_cancelled()

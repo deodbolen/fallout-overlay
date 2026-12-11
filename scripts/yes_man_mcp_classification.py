@@ -2,8 +2,8 @@
 
 Callers must supply exact current server records and complete tools/list tool
 definitions from trusted application discovery, never model-provided objects.
-Production discovery may reuse the pure digest helper; no request path reads
-the classification store or uses its labels for continuation or authorization.
+Sequential runtime verification reads labels as evidence only. No label grants
+continuation or authorization; discovery also reuses the pure digest helper.
 """
 from copy import deepcopy
 import fcntl
@@ -140,6 +140,43 @@ def resolve_classification(document,server,tool):
                 'binding':deepcopy(current),'revision':document['revision']}
     except (OSError,ValueError,TypeError,AttributeError,RecursionError,OverflowError):
         raise ValueError(_ERROR) from None
+
+
+def classification_evidence(server,tool):
+    """Resolve only an actually verified full definition; failures mean unknown."""
+    binding=None
+    try:
+        binding=_binding(server,tool)
+        document=load()
+        decision=resolve_classification(document,server,tool)
+        return {'classification':decision['classification'],'reason':decision['reason'],
+                'revision':document['revision'],'binding':binding}
+    except Exception:
+        return {'classification':'unknown','reason':'configuration_unavailable',
+                'revision':None,'binding':binding}
+
+
+def checked_classification_evidence(value):
+    """Pure validation of retained metadata; never a new classification grant."""
+    if type(value) is not dict or set(value)!={'classification','reason','revision','binding'}: raise ValueError(_ERROR)
+    _label(value['classification'])
+    if value['reason'] not in ('administrator_assignment','not_configured','server_changed',
+                               'definition_changed','configuration_unavailable'): raise ValueError(_ERROR)
+    revision=value['revision']
+    if value['reason']=='configuration_unavailable':
+        if revision is not None or value['classification']!='unknown': raise ValueError(_ERROR)
+    elif type(revision) is not int or revision<0: raise ValueError(_ERROR)
+    if value['classification']!='unknown' and value['reason']!='administrator_assignment': raise ValueError(_ERROR)
+    binding=value['binding']
+    if binding is None:
+        if value['reason']!='configuration_unavailable': raise ValueError(_ERROR)
+    else:
+        if type(binding) is not dict or set(binding)!={'server_id','tool_name','server_binding','definition_digest'}:
+            raise ValueError(_ERROR)
+        _identity(binding['server_id']); _identity(binding['tool_name'])
+        for field in ('server_binding','definition_digest'):
+            if type(binding[field]) is not str or re.fullmatch(r'[0-9a-f]{64}',binding[field]) is None: raise ValueError(_ERROR)
+    return deepcopy(value)
 
 
 def set_classification(server,tool,classification,*,expected_revision):

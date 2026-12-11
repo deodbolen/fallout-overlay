@@ -13,6 +13,8 @@ def retained_outcome(outcome):
             'request_id','stage_id','preparation_id')
     record={key:outcome[key] for key in fields}
     if 'mcp_status' in outcome: record['mcp_status']=deepcopy(outcome['mcp_status'])
+    for key in ('definition_verification','operation_classification'):
+        if key in outcome: record[key]=deepcopy(outcome[key])
     _outcome_fields(record,record['request_id'],record['stage_id'],record['preparation_id'])
     if 'invocation_id' in outcome: record['invocation_id']=outcome['invocation_id']
     record['model_evidence']=prepare_result_evidence(outcome)
@@ -31,10 +33,13 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
         row={'sequence':sequence,'operation_id':None,'state':'not_attempted',
              'submitted':False,'execution_certainty':None,'application_status':None,
              'application_error':None,'outcome_ref':None,'evidence_completeness':'unavailable',
-             'unresolved_execution':False,'business_success_verified':False,'mcp_status':None}
+             'unresolved_execution':False,'business_success_verified':False,'mcp_status':None,
+             'operation_classification':'unknown','classification_ref':None}
         if operation is not None:
             row.update(operation_id=operation['operation_id'],submitted=operation['submitted'],
-                       unresolved_execution=operation['outcome_unresolved'])
+                       unresolved_execution=operation['outcome_unresolved'],
+                       operation_classification=operation.get('operation_classification','unknown'),
+                       classification_ref=deepcopy(operation.get('classification_ref')))
             reference=operation['outcome_ref']
             call=None
             if reference is not None:
@@ -88,6 +93,7 @@ def sequence_report(snapshot,phase,reason,*,cancelled=False,successful=False):
         if row['state']=='completed' and row['application_status']=='unknown': label+='; application outcome unknown'
         if row['mcp_status'] is not None:
             label+='; MCP tool status '+row['mcp_status']['tool_status'].replace('_',' ')
+        label+='; classification '+row['operation_classification']
         lines.append('Operation '+str(row['sequence'])+': '+label+'.')
     lines.append('No automatic retry, rollback or resume was attempted.')
     report['text']='\n'.join(lines)

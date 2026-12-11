@@ -2,9 +2,10 @@
 
 `scripts/yes_man_mcp_classification.py` provides an isolated configuration
 capability. Complete-definition discovery reuses its pure digest helper only;
-no live route reads classification storage or applies its labels to dispatch,
-authorization or continuation. The explicit-false sequential guards remain
-unchanged.
+II-G-FIX-07 reads classification storage at verified sequential runtime boundaries
+as evidence only. Labels do not control dispatch authorization or continuation.
+The explicit-false sequential guards remain unchanged. See
+`yes-man-mcp-live-classification.md` for administrator commands and live binding.
 
 ## Configuration
 
@@ -99,7 +100,7 @@ output or server annotations. No continuation gate reads this store yet.
   II-G-FIX-05 retains a separate full-definition snapshot; use
   `require_definition(receipt, tool_name)` from `yes_man_mcp_definitions` to obtain
   a current owned definition and matching digest. Reading classifications or
-  using their labels during live execution/continuation remains unimplemented.
+  applying their labels to continuation eligibility remains unimplemented.
 - Matching is snapshot-based. Unobserved historical changes cannot be detected;
   an exact previously reviewed definition/connection can match again. Historical
   revocation requires explicit unknown reassignment or a future lifecycle token.

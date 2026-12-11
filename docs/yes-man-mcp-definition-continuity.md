@@ -3,9 +3,10 @@
 The existing authorization coordinator and authorized dispatcher now accept an
 optional application-owned `definition_receipt`. A caller must obtain it from
 successful complete-definition discovery, not reconstruct it from a model tool
-schema. No existing live caller supplies this option yet. Classification and
-continuation do not read or depend on it; Standard's default request path and
-the existing live Policy path are unchanged.
+schema. II-G-FIX-07 enables this option for the explicit sequential Policy path
+and retains administrator classifications as operation evidence. Standard and
+single-operation callers keep their default path. Continuation eligibility is
+unchanged; see `yes-man-mcp-live-classification.md`.
 
 This is a bounded verification capability on the existing dispatcher, not a
 second dispatcher or approval mechanism. Trusted future application callers can
@@ -74,11 +75,11 @@ never a reusable permission or a live-connection proof.
 
 ## Remaining limitations and integration work
 
-Live Policy preparation does not yet opt into this boundary or retain its
-definition_verification metadata in stage/ledger outputs. Connecting that path,
-including how each later operation obtains the current receipt, remains a
-separate increment. No classification is loaded and no continuation guard is
-weakened here.
+Sequential Policy preparation now opts into this boundary and retains
+definition_verification through stage/ledger references. Only its request-local
+receipt advances to a verified runtime successor. Single-operation callers do
+not opt in. Classification is read as evidence only; no continuation guard has
+been weakened.
 
 The verification establishes equal observed definitions immediately before a
 guarded operation; it is not an atomic remote transaction. MCP offers no generic

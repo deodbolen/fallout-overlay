@@ -383,6 +383,9 @@ class PolicyMcpExecutionPreparation:
             # Burn before anything can launch asynchronous work. Exceptions do
             # not reopen this reservation or single-use guard.
             record['submitted']=True
+        state_snapshot=self._state.snapshot()
+        sequential=(state_snapshot.get('continuation_contract') or {}).get('execution_enabled') is True
+        definition_receipt=None
         completion_lock=threading.Lock()
         completed=False
 
@@ -399,6 +402,7 @@ class PolicyMcpExecutionPreparation:
                      'response_kind':None,'application_error':None,'application_status':'unknown',
                      'request_id':stored['request_id'],'stage_id':stored['stage_id'],
                      'preparation_id':stored['preparation_id']}
+            if sequential: outcome['operation_classification']='unknown'
             try:
                 if type(raw) is not dict or raw.get('status') not in ('success','denied','cancelled','error'): raise ValueError
                 certainty=raw.get('execution_certainty')
@@ -410,6 +414,17 @@ class PolicyMcpExecutionPreparation:
                 if app_error is not None and kind!='result': raise ValueError
                 outcome.update(status=raw['status'],execution_certainty=certainty,response_kind=kind,
                                application_error=app_error)
+                if sequential and 'definition_verification' in raw:
+                    from yes_man_mcp_definition_continuity import checked_runtime_verification
+                    verification=checked_runtime_verification(raw['definition_verification'])
+                    binding=stored['tool_mapping'][record['canonical_name']]
+                    if (verification['server_id']!=binding['server_id'] or
+                            verification['tool_name']!=binding['tool_name'] or
+                            verification['model_tool_name']!=record['canonical_name'] or
+                            verification['source_receipt']!=definition_receipt): raise ValueError
+                    outcome['definition_verification']=verification
+                    outcome['operation_classification']=verification['classification']['classification']
+                if sequential and raw['status']=='success' and 'definition_verification' not in outcome: raise ValueError
                 if 'mcp_status' in raw:
                     from yes_man_mcp_status import checked_mcp_status
                     protocol_status=checked_mcp_status(raw['mcp_status'])
@@ -476,6 +491,18 @@ class PolicyMcpExecutionPreparation:
             validate_policy_mcp_arguments(stored['arguments'],claim['definition']['function']['parameters'])
             self._state.check_sequential_dispatch(stored['stage_id'],stored['preparation_id'],
                 record['canonical_name'],stored['arguments'],claim['definition'])
+            if sequential:
+                mark('execution_submission','definition_continuity_rejected')
+                binding=stored['tool_mapping'][record['canonical_name']]
+                entry=current_discovery_metadata()[binding['server_id']]
+                definition_receipt=deepcopy(entry['complete_definition_receipt'])
+                from yes_man_mcp_definitions import require_definition
+                full=require_definition(definition_receipt,binding['tool_name'])['definition']
+                function=stored['definition']['function']
+                if (definition_receipt['server_id']!=binding['server_id'] or
+                        definition_receipt['connection_identity']!=entry['connection_identity'] or
+                        full['inputSchema']!=function['parameters'] or
+                        full.get('description','')[:4000]!=function['description']): raise ValueError
             context.raise_if_cancelled()
         except Exception:
             schedule_failure({'status':'cancelled' if context.is_cancelled() else 'error',
@@ -486,7 +513,8 @@ class PolicyMcpExecutionPreparation:
             mark('execution_submission','coordinator_submission_failed')
             return coordinate_tool_invocation(record['canonical_name'],stored['arguments'],stored['tool_mapping'],
                 dialog,context,deliver,schedule=schedule,request_approval=request_approval,
-                pre_dispatch_guard=guard,include_execution_evidence=True,_diagnostics=_diagnostics)
+                pre_dispatch_guard=guard,include_execution_evidence=True,_diagnostics=_diagnostics,
+                **({'definition_receipt':definition_receipt} if sequential else {}))
         except Exception:
             # If the coordinator raised while scheduling/launching, do not infer
             # non-execution: a worker may already own this invocation.

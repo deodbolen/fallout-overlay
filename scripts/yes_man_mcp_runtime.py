@@ -117,8 +117,8 @@ def coordinate_tool_invocation(model_tool_name, arguments, tool_mapping, dialog,
     authority. Any in-memory approval is cancelled before completion; certainty
     remains definitely_not_sent. Default Standard behavior is unchanged.
     Optional definition_receipt enables a fresh, bounded tools/list verification
-    on the actual runtime transport. No live caller enables this prerequisite
-    yet. It grants neither permission nor continuation; approval-only rejects it.
+    on the actual runtime transport. Sequential Policy dispatch enables it;
+    it grants neither permission nor continuation. Approval-only rejects it.
     """
     import threading
     import uuid
