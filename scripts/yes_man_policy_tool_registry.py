@@ -2,15 +2,22 @@
 from copy import deepcopy
 import hashlib
 import json
+import re
+from urllib.parse import urlsplit
 
 import mcp_servers
 from yes_man_mcp_runtime import eligible_tools, model_tool_definitions, build_tool_mapping
+from yes_man_policy_result_evidence import _redacted_result
 
 MAX_CAPABILITY_TOOLS = 64
 MAX_CAPABILITY_PARAMETERS_PER_TOOL = 24
 MAX_CAPABILITY_PARAMETER_NAME_CHARS = 128
 MAX_CAPABILITY_DESCRIPTION_CHARS = 512
 MAX_CAPABILITY_BYTES = 32 * 1024
+MAX_CAPABILITY_SOURCE_DESCRIPTION_CHARS = 1024 * 1024
+_SENSITIVE_PARAMETER = re.compile(
+    r'token|password|secret|credential|authorization|cookie|api.?key|private.?key|'
+    r'endpoint|url|host|hostname|port|address|connection|server', re.I)
 
 
 def _configuration_token(document):
@@ -89,7 +96,72 @@ def build_policy_tool_registry(discovery_by_server):
         raise ValueError('Policy MCP metadata is unavailable, invalid, or changed.') from None
 
 
-def _parameter_summary(schema):
+def _connection_redactions(server,local_tokens=()):
+    """Collect configured connection strings locally; never return this set."""
+    values={}
+    def add(value,case_insensitive=False):
+        if type(value) is str and value:
+            values[value]=values.get(value,False) or case_insensitive
+    for key in ('id','name','transport','url','bearer_token','command','cwd'):
+        add(server.get(key),key=='name')
+    for value in server.get('args',[]): add(value)
+    for key,value in server.get('env',{}).items():
+        add(key); add(value)
+    # validate_server preserves unknown fields for forward compatibility. Keep
+    # their scalar values private too; malformed/deep metadata fails closed.
+    visited=0
+    def collect(value,depth=0):
+        nonlocal visited
+        visited+=1
+        if visited>4096 or depth>16: raise ValueError
+        if type(value) is str: add(value)
+        elif type(value) is dict:
+            for key,item in value.items():
+                if type(key) is not str: raise ValueError
+                add(key)
+                if key!='tool_permissions': collect(item,depth+1)
+        elif type(value) is list:
+            for item in value: collect(item,depth+1)
+    for key,value in server.items():
+        if key not in ('tool_permissions','id','name','transport','url','bearer_token',
+                       'command','cwd','args','env'):
+            add(key); collect(value)
+    fields=('id','transport','url','bearer_token','command','args','env','cwd')
+    encoded=json.dumps({key:server[key] for key in fields if key in server},
+                       sort_keys=True,separators=(',',':')).encode('utf-8')
+    add(hashlib.sha256(encoded).hexdigest())
+    for token in local_tokens: add(token)
+    url=server.get('url')
+    if type(url) is str and url:
+        try:
+            parsed=urlsplit(url)
+            add(parsed.netloc,True); add(parsed.hostname,True)
+            add(parsed.path); add(parsed.query)
+        except ValueError:
+            raise ValueError from None
+    return values
+
+
+def _contains_connection_value(value,redactions):
+    folded=value.casefold()
+    return any((candidate.casefold() in folded if insensitive else candidate in value)
+               for candidate,insensitive in redactions.items())
+
+
+def _safe_description(description,redactions):
+    """Redact structured secrets and exact configured connection values first."""
+    if len(description)>MAX_CAPABILITY_SOURCE_DESCRIPTION_CHARS: raise ValueError
+    wrapped=_redacted_result({'content':[{'type':'text','text':description}]})
+    sanitized=wrapped['content'][0]['text']
+    for candidate,insensitive in sorted(redactions.items(),key=lambda item:len(item[0]),reverse=True):
+        if insensitive:
+            sanitized=re.sub(re.escape(candidate),'[redacted]',sanitized,flags=re.I)
+        else:
+            sanitized=sanitized.replace(candidate,'[redacted]')
+    return sanitized,sanitized!=description
+
+
+def _parameter_summary(schema,redactions):
     """Project only bounded top-level names/types/required bits from JSON Schema."""
     properties=schema.get('properties',{})
     required=schema.get('required',[])
@@ -114,7 +186,8 @@ def _parameter_summary(schema):
             parameter_type=' | '.join(value)
         else:
             raise ValueError
-        if len(name)>MAX_CAPABILITY_PARAMETER_NAME_CHARS:
+        if (len(name)>MAX_CAPABILITY_PARAMETER_NAME_CHARS or
+                _SENSITIVE_PARAMETER.search(name) or _contains_connection_value(name,redactions)):
             omitted+=1
             continue
         summaries.append({'name':name,'type':parameter_type,'required':name in required_names})
@@ -146,6 +219,13 @@ def project_policy_capabilities(registry_snapshot, *, discovery_status='complete
                 type(registry_snapshot['tools']) is not list):
             raise ValueError
         snapshot=deepcopy(registry_snapshot)
+        document=mcp_servers.load()
+        if snapshot['configuration_token']!=_configuration_token(document): raise ValueError
+        servers={}
+        for record in document['servers']:
+            server=mcp_servers.validate_server(record)
+            if server['id'] in servers: raise ValueError
+            servers[server['id']]=server
         names=[tool['canonical_name'] for tool in snapshot['tools']]
         # Empty selection still revalidates the entire snapshot, including exact
         # identity mapping, current enabled permissions and configuration token.
@@ -158,15 +238,22 @@ def project_policy_capabilities(registry_snapshot, *, discovery_status='complete
                     not tool['canonical_name'] or type(tool.get('description')) is not str or
                     type(tool.get('inputSchema')) is not dict):
                 raise ValueError
-            description=tool['description']
-            parameters,omitted_parameters,summary_complete=_parameter_summary(tool['inputSchema'])
+            server=servers.get(tool.get('server_id'))
+            if server is None: raise ValueError
+            redactions=_connection_redactions(server,(snapshot['configuration_token'],))
+            canonical=tool['canonical_name']
+            if _contains_connection_value(canonical,redactions): raise ValueError
+            description,description_sanitized=_safe_description(tool['description'],redactions)
+            parameters,omitted_parameters,summary_complete=_parameter_summary(tool['inputSchema'],redactions)
             item={'canonical_name':tool['canonical_name'],
                   'description':description[:MAX_CAPABILITY_DESCRIPTION_CHARS],
                   'description_truncated':len(description)>MAX_CAPABILITY_DESCRIPTION_CHARS,
+                  'description_sanitized':description_sanitized,
                   'parameters':parameters,
                   'parameters_complete':omitted_parameters==0 and summary_complete,
                   'omitted_parameter_count':omitted_parameters}
-            if omitted_parameters or not summary_complete or item['description_truncated']:
+            if (omitted_parameters or not summary_complete or item['description_truncated'] or
+                    description_sanitized):
                 incomplete=True
             candidate=projection+[item]
             encoded=json.dumps({'status':'incomplete' if incomplete else 'complete',
@@ -177,6 +264,7 @@ def project_policy_capabilities(registry_snapshot, *, discovery_status='complete
                 incomplete=True
                 break
             projection.append(item)
+        if mcp_servers.load()!=document: raise ValueError
         result={'status':'incomplete' if incomplete else 'complete',
                 'tools':projection,'omitted_tool_count':omitted_tools}
         if len(json.dumps(result,ensure_ascii=True,separators=(',',':'),allow_nan=False).encode('utf-8'))>MAX_CAPABILITY_BYTES:
