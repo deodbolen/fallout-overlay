@@ -116,6 +116,44 @@ class ExecutionModeUITests(unittest.TestCase):
         self.assertEqual(ui.MODE_CONFIGURATION_ERROR, frames[-1]['status'])
         self.assertFalse(ui._execution_state(nav)['active'])
 
+    def assert_mode_mismatch_rejected(self, entry_mode, submission_mode):
+        fields=[]
+        text_field=ui.TextField
+        def make_field(*args, **kwargs):
+            field=text_field(*args, **kwargs)
+            fields.append(field)
+            return field
+        modes=[{'execution_mode':entry_mode},{'execution_mode':submission_mode}]
+        with patch.object(store, 'load', side_effect=modes) as load, \
+                patch.object(ui, 'TextField', side_effect=make_field), \
+                patch.object(ui, 'execute_request') as execute, \
+                patch.object(execution, 'policy_reply') as policy, \
+                patch.object(ui, 'terminal_mcp_approval') as approval, \
+                patch('yes_man_mcp_runtime.coordinate_tool_invocation') as dispatch:
+            nav, frames, contexts, calls = thinking.ThinkingIndicatorTests().run_chat(
+                ['d', 'r', 'a', 'f', 't', '\n', '\x1b'])
+
+        self.assertEqual(load.call_count, 2)
+        self.assertEqual(nav.yes_man_messages, [
+            {'role':'user','content':'Earlier question'},
+            {'role':'assistant','content':'Earlier answer'}])
+        self.assertEqual(len(fields), 1)
+        self.assertEqual(fields[0].value, 'draft')
+        self.assertIn('Reopen Yes Man', frames[-1]['status'])
+        self.assertEqual(contexts, [])
+        self.assertEqual(calls, 0)
+        self.assertFalse(ui._execution_state(nav)['active'])
+        execute.assert_not_called()
+        policy.assert_not_called()
+        approval.assert_not_called()
+        dispatch.assert_not_called()
+
+    def test_standard_entry_policy_submission_is_rejected_without_activity(self):
+        self.assert_mode_mismatch_rejected('standard', 'policy')
+
+    def test_policy_entry_standard_submission_is_rejected_without_activity(self):
+        self.assert_mode_mismatch_rejected('policy', 'standard')
+
     def test_invalid_mode_at_chat_entry_stops_before_rendering_or_submission(self):
         with patch.object(store, 'load', side_effect=ValueError('private configuration')) as load, \
                 patch.object(ui, '_begin_request') as begin:
