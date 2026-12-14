@@ -12,12 +12,32 @@ class LlmPolicyTests(unittest.TestCase):
                      'default_llm': 'Qwen', 'roles': {}}, **changes)
 
     def test_explicit_assignment_and_default_inheritance_for_every_role(self):
-        self.assertEqual(policies.ROLES, ('reasoning', 'personality', 'tool_discovery', 'tool_execution'))
+        self.assertEqual(policies.ROLES, ('reasoning', 'personality', 'tool_discovery', 'tool_execution', 'routing'))
         for role in policies.ROLES:
             with self.subTest(role=role):
-                policy = policies.validate_policy(self.policy(roles={role: 'Sol'}), ['Qwen', 'Sol'])
+                version = 2 if role == 'routing' else 1
+                policy = policies.validate_policy(self.policy(schema_version=version, roles={role: 'Sol'}), ['Qwen', 'Sol'])
+                self.assertEqual(policy['schema_version'], 2)
                 for requested in policies.ROLES:
                     self.assertEqual(policies.resolve_role(policy, requested), 'Sol' if requested == role else 'Qwen')
+
+    def test_v1_routing_is_rejected_and_v2_routing_is_optional(self):
+        with self.assertRaisesRegex(ValueError, 'Unsupported LLM policy role'):
+            policies.validate_policy(self.policy(roles={'routing': 'Sol'}), ['Qwen', 'Sol'])
+        explicit = policies.validate_policy(
+            self.policy(schema_version=2, roles={'routing': 'Sol'}), ['Qwen', 'Sol'])
+        inherited = policies.validate_policy(self.policy(schema_version=2), ['Qwen', 'Sol'])
+        self.assertEqual(explicit['schema_version'], 2)
+        self.assertEqual(policies.resolve_role(explicit, 'routing'), 'Sol')
+        self.assertEqual(policies.resolve_role(inherited, 'routing'), 'Qwen')
+
+    def test_v1_normalizes_to_v2_without_mutating_input(self):
+        legacy = self.policy(roles={'reasoning': 'Sol'})
+        before = deepcopy(legacy)
+        normalized = policies.validate_policy(legacy, ['Qwen', 'Sol'])
+        self.assertEqual(normalized['schema_version'], 2)
+        self.assertEqual(normalized['roles'], {'reasoning': 'Sol'})
+        self.assertEqual(legacy, before)
 
     def test_default_is_required_and_not_a_duplicate_role(self):
         policy = self.policy()
@@ -74,7 +94,9 @@ class LlmPolicyTests(unittest.TestCase):
         source = [self.policy(), self.policy(id='policy-2', name='Personal policy')]
         before = deepcopy(source)
         normalized = policies.validate_policies(source, ['Qwen'])
-        self.assertEqual(normalized, source)
+        expected = [dict(row, schema_version=2) for row in source]
+        self.assertEqual(normalized, expected)
+        self.assertTrue(all(row['schema_version'] == 2 for row in normalized))
         self.assertEqual(source, before)
         normalized[0]['roles']['reasoning'] = 'Sol'
         self.assertEqual(source, before)
@@ -86,7 +108,7 @@ class LlmPolicyTests(unittest.TestCase):
         self.assertEqual(policies.validate_policies([], []), [])
 
     def test_schema_version_exact_integer(self):
-        for version in (None, True, False, '1', 1.0, 0, 2, [], {}):
+        for version in (None, True, False, '1', '2', 1.0, 0, 3, [], {}):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 policies.validate_policy(self.policy(schema_version=version), ['Qwen'])
 
@@ -120,7 +142,7 @@ class LlmPolicyTests(unittest.TestCase):
         catalog = ['Qwen', 'Sol']
         before = list(catalog)
         implicit = policies.implicit_policy('Qwen', catalog)
-        self.assertEqual(implicit, self.policy(id='legacy-single-model', name='Legacy single model'))
+        self.assertEqual(implicit, self.policy(schema_version=2, id='legacy-single-model', name='Legacy single model'))
         for role in policies.ROLES: self.assertEqual(policies.resolve_role(implicit, role), 'Qwen')
         self.assertEqual(catalog, before)
         with self.assertRaises(ValueError): policies.implicit_policy('Unsaved', catalog)
@@ -138,7 +160,7 @@ class LlmPolicyTests(unittest.TestCase):
         self.assertEqual((source, catalog), before)
         first['roles']['reasoning'] = 'Qwen'
         first['name'] = 'Changed'
-        self.assertEqual(second, source)
+        self.assertEqual(second, dict(source, schema_version=2))
         self.assertEqual((source, catalog), before)
 
     def test_unknown_fields_and_secrets_are_rejected_with_sanitized_errors(self):
@@ -160,7 +182,7 @@ class LlmPolicyTests(unittest.TestCase):
         with patch('builtins.open', side_effect=AssertionError('Unexpected file access')):
             policy = policies.validate_policy(self.policy(), ['Qwen'])
             self.assertEqual(policies.resolve_role(policy, 'reasoning'), 'Qwen')
-            self.assertEqual(policies.validate_policies([policy], ['Qwen']), [policy])
+            self.assertEqual(policies.validate_policies([policy], ['Qwen']), [dict(policy, schema_version=2)])
             self.assertEqual(policies.implicit_policy('Qwen', ['Qwen'])['default_llm'], 'Qwen')
 
 

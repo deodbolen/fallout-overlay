@@ -55,10 +55,15 @@ class LlmPolicyStoreTests(unittest.TestCase):
         source = policy()
         original = deepcopy(source)
         created = store.save(source, [A,B])
-        self.assertEqual(created, {'schema_version': 1, 'revision': 1, 'policies': [source]})
+        saved_policy = dict(source, schema_version=2)
+        self.assertEqual(created, {'schema_version': 1, 'revision': 1, 'policies': [saved_policy]})
+        persisted = json.loads(self.path.read_text())
+        self.assertEqual(persisted['schema_version'], 1)
+        self.assertEqual(persisted['policies'][0]['schema_version'], 2)
         updated = store.update('policy-1', policy(name='Renamed policy'), [A,B], expected_revision=1)
         self.assertEqual(updated['revision'], 2)
         self.assertEqual(updated['policies'][0]['name'], 'Renamed policy')
+        self.assertEqual(json.loads(self.path.read_text())['policies'][0]['schema_version'], 2)
         updated['policies'][0]['roles']['reasoning'] = A
         self.assertEqual(store.load([A,B])['policies'][0]['roles']['reasoning'], B)
         self.assertEqual(source, original)
@@ -70,6 +75,17 @@ class LlmPolicyStoreTests(unittest.TestCase):
         store.update('policy-1', source, [A,B], expected_revision=2)
         for filename in (store.FILENAME, store.LOCK_FILENAME):
             self.assertEqual((self.directory/filename).stat().st_mode & 0o777, 0o600)
+
+    def test_loading_v1_policy_normalizes_in_memory_without_rewriting_file(self):
+        self.directory.mkdir()
+        legacy_document = {'schema_version': 1, 'revision': 7, 'policies': [policy()]}
+        original_bytes = json.dumps(legacy_document, indent=2).encode()
+        self.path.write_bytes(original_bytes)
+        loaded = store.load([A, B])
+        self.assertEqual(loaded['schema_version'], 1)
+        self.assertEqual(loaded['revision'], 7)
+        self.assertEqual(loaded['policies'][0]['schema_version'], 2)
+        self.assertEqual(self.path.read_bytes(), original_bytes)
 
     def test_duplicate_missing_or_changed_ids_do_not_write(self):
         store.save(policy(), [A,B])
