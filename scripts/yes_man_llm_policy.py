@@ -1,4 +1,4 @@
-"""Pure version-1 LLM policies: references only, never connection configuration.
+"""Pure versioned LLM policies: references only, never connection configuration.
 
 No imports from the application, persistence, UI, model clients, or MCP. Adding
 a future supported role requires an explicit vocabulary/schema change; accepting
@@ -6,8 +6,10 @@ a role never enables orchestration or grants tool execution permissions.
 """
 import re
 
-SCHEMA_VERSION = 1
-ROLES = ('reasoning', 'personality', 'tool_discovery', 'tool_execution')
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = frozenset((1, 2))
+_V1_ROLES = ('reasoning', 'personality', 'tool_discovery', 'tool_execution')
+ROLES = (*_V1_ROLES, 'routing')
 _FIELDS = frozenset(('schema_version', 'id', 'name', 'default_llm', 'roles'))
 _REQUIRED = _FIELDS - {'roles'}
 _ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
@@ -41,7 +43,8 @@ def _identifiers(llm_ids):
 def _validated(policy, identifiers=None):
     if type(policy) is not dict or not _REQUIRED <= policy.keys() or set(policy)-_FIELDS:
         raise ValueError('Invalid LLM policy fields.')
-    if type(policy['schema_version']) is not int or policy['schema_version'] != SCHEMA_VERSION:
+    version = policy['schema_version']
+    if type(version) is not int or version not in SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError('Unsupported LLM policy schema version.')
     if type(policy['id']) is not str or _ID.fullmatch(policy['id']) is None:
         raise ValueError('Invalid LLM policy ID.')
@@ -51,12 +54,16 @@ def _validated(policy, identifiers=None):
     roles = policy.get('roles', {})
     if type(roles) is not dict:
         raise ValueError('LLM policy roles must be an object.')
-    if any(type(role) is not str or role not in ROLES for role in roles):
+    supported_roles = _V1_ROLES if version == 1 else ROLES
+    if any(type(role) is not str or role not in supported_roles for role in roles):
         raise ValueError('Unsupported LLM policy role.')
     normalized_roles = {role: _reference(roles[role]) for role in ROLES if role in roles}
     if identifiers is not None and any(reference not in identifiers
                                       for reference in (default, *normalized_roles.values())):
         raise ValueError('LLM policy references an unavailable saved configuration.')
+    # Version-1 input is accepted as a compatibility format, then normalized
+    # in memory to the current shape. Reads do not persist this normalization;
+    # an explicit store save writes the normalized version-2 record.
     return {'schema_version': SCHEMA_VERSION, 'id': policy['id'], 'name': policy['name'],
             'default_llm': default, 'roles': normalized_roles}
 
