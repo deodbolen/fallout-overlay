@@ -69,7 +69,8 @@ def policy_discovery_task(conversation):
 
 @trace_conversation
 def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools,
-                                  advisory_discovery_task=None, discovery_metadata=None, approval_handler=None):
+                                  advisory_discovery_task=None, discovery_metadata=None, approval_handler=None,
+                                  capability_projection=None, ui_discovery_status=None):
     """Run a trusted simple_chat or reasoning path in the caller's worker.
 
     path is exactly 'simple_chat' or 'reasoning'; both now produce a completed
@@ -152,7 +153,8 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         state=PolicyRequestState(policy['policy_id'],context,model_requests=6,
                                  discovery_requests=3 if advisory_discovery_task is not None else 0,mcp_calls=0)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True,
-                                             low_risk_personality=path=='simple_chat')
+            low_risk_personality=path=='simple_chat',capability_projection=capability_projection,
+            ui_discovery_status=ui_discovery_status or {'status':'unavailable'})
         snapshot=state.snapshot()
         classified={'request_id':snapshot['request_id'],'stage_id':None,
                     'decision':'reason'}

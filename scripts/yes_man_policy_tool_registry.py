@@ -25,6 +25,13 @@ def _configuration_token(document):
                                      separators=(',',':'),allow_nan=False).encode('ascii')).hexdigest()
 
 
+def _connection_identity(server):
+    fields=('id','transport','url','bearer_token','command','args','env','cwd')
+    encoded=json.dumps({key:server[key] for key in fields if key in server},
+                       sort_keys=True,separators=(',',':')).encode('utf-8')
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def build_policy_tool_registry(discovery_by_server):
     """Build owned {tools, tool_mapping, configuration_token} discovery metadata.
 
@@ -56,7 +63,6 @@ def build_policy_tool_registry(discovery_by_server):
             if server['id'] in servers: raise ValueError
             servers[server['id']]=server
         records=[]
-        fields=('id','transport','url','bearer_token','command','args','env','cwd')
         for server_id in sorted(discovery):
             server=servers.get(server_id)
             if server is None or not server['enabled']: continue
@@ -66,9 +72,7 @@ def build_policy_tool_registry(discovery_by_server):
                 raise ValueError
             # Match the existing discovery-cache identity convention. The digest
             # and its credential-bearing source never leave this local check.
-            encoded=json.dumps({key:server[key] for key in fields if key in server},
-                               sort_keys=True,separators=(',',':')).encode('utf-8')
-            if hashlib.sha256(encoded).hexdigest()!=cached['connection_identity']: continue
+            if _connection_identity(server)!=cached['connection_identity']: continue
             eligible=eligible_tools(server,cached['tools'])
             records.extend(model_tool_definitions(sorted(eligible,key=lambda tool:tool['name'])))
         mapping=build_tool_mapping(records)
@@ -272,6 +276,98 @@ def project_policy_capabilities(registry_snapshot, *, discovery_status='complete
         return result
     except Exception:
         raise ValueError('Policy capability catalog is invalid, unavailable, stale, or exceeds its limit.') from None
+
+
+def checked_policy_capability_projection(value):
+    """Copy and strictly bound a previously produced model-safe projection."""
+    try:
+        if (type(value) is not dict or set(value)!={'status','tools','omitted_tool_count'} or
+                value['status'] not in ('complete','incomplete','unavailable') or
+                type(value['tools']) is not list or len(value['tools'])>MAX_CAPABILITY_TOOLS or
+                type(value['omitted_tool_count']) is not int or value['omitted_tool_count']<0):
+            raise ValueError
+        projection=deepcopy(value)
+        for tool in projection['tools']:
+            if (type(tool) is not dict or set(tool)!={'canonical_name','description',
+                    'description_truncated','description_sanitized','parameters',
+                    'parameters_complete','omitted_parameter_count'} or
+                    type(tool['canonical_name']) is not str or not tool['canonical_name'] or
+                    len(tool['canonical_name'])>2048 or not tool['canonical_name'].isprintable() or
+                    type(tool['description']) is not str or
+                    len(tool['description'])>MAX_CAPABILITY_DESCRIPTION_CHARS or
+                    type(tool['description_truncated']) is not bool or
+                    type(tool['description_sanitized']) is not bool or
+                    type(tool['parameters_complete']) is not bool or
+                    type(tool['omitted_parameter_count']) is not int or
+                    tool['omitted_parameter_count']<0 or type(tool['parameters']) is not list or
+                    len(tool['parameters'])>MAX_CAPABILITY_PARAMETERS_PER_TOOL):
+                raise ValueError
+            for parameter in tool['parameters']:
+                if (type(parameter) is not dict or set(parameter)!={'name','type','required'} or
+                        type(parameter['name']) is not str or not parameter['name'] or
+                        len(parameter['name'])>MAX_CAPABILITY_PARAMETER_NAME_CHARS or
+                        type(parameter['type']) is not str or len(parameter['type'])>64 or
+                        type(parameter['required']) is not bool):
+                    raise ValueError
+        encoded=json.dumps(projection,ensure_ascii=True,separators=(',',':'),allow_nan=False).encode('utf-8')
+        if len(encoded)>MAX_CAPABILITY_BYTES: raise ValueError
+        if projection['status']=='unavailable' and (projection['tools'] or projection['omitted_tool_count']):
+            raise ValueError
+        if projection['status']=='complete' and (projection['omitted_tool_count'] or any(
+                tool['description_truncated'] or tool['description_sanitized'] or
+                not tool['parameters_complete'] or tool['omitted_parameter_count']
+                for tool in projection['tools'])):
+            raise ValueError
+        if any(not parameter['name'].isprintable()
+               for tool in projection['tools'] for parameter in tool['parameters']):
+            raise ValueError
+        return projection
+    except Exception:
+        raise ValueError('Policy capability catalog is invalid or unavailable.') from None
+
+
+def project_policy_capabilities_for_discovery(discovery_by_server, ui_status):
+    """Project the UI's captured catalog, preserving incomplete/unavailable state."""
+    unavailable={'status':'unavailable','tools':[],'omitted_tool_count':0}
+    try:
+        if type(ui_status) is not dict or ui_status.get('status') not in (
+                'complete','empty','in_progress','failed','cancelled','unavailable'):
+            return unavailable
+        status=ui_status['status']
+        if status=='unavailable':
+            return unavailable
+        if (set(ui_status)!={'status','total','completed','failed'} or
+                any(type(ui_status[key]) is not int or ui_status[key]<0
+                    for key in ('total','completed','failed'))):
+            return unavailable
+        document=mcp_servers.load()
+        servers=[mcp_servers.validate_server(row) for row in document['servers']]
+        ids=[server['id'] for server in servers]
+        if len(ids)!=len(set(ids)): return unavailable
+        enabled={server['id']:server for server in servers if server['enabled']}
+        complete=False
+        if status=='empty':
+            complete=(not enabled and ui_status.get('total')==0 and
+                      ui_status.get('completed')==0 and ui_status.get('failed')==0)
+        elif status=='complete':
+            total=ui_status.get('total'); completed=ui_status.get('completed'); failed=ui_status.get('failed')
+            complete=(type(total) is int and type(completed) is int and type(failed) is int and
+                      total>0 and total==len(enabled) and completed==total and failed==0 and
+                      type(discovery_by_server) is dict and
+                      all(server_id in discovery_by_server and
+                          type(discovery_by_server[server_id]) is dict and
+                          discovery_by_server[server_id].get('connection_identity')==_connection_identity(server)
+                          for server_id,server in enabled.items()))
+        projection_status='complete' if complete else 'incomplete'
+        registry=build_policy_tool_registry(discovery_by_server)
+        if registry['configuration_token']!=_configuration_token(document) or mcp_servers.load()!=document:
+            return unavailable
+        return checked_policy_capability_projection(
+            project_policy_capabilities(registry,discovery_status=projection_status))
+    except Exception:
+        # Catalog metadata is optional for text-only conversation. Any
+        # validation, redaction or freshness failure becomes explicitly absent.
+        return unavailable
 
 
 def select_policy_tools(registry_snapshot, canonical_names, limit=5):

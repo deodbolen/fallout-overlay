@@ -51,10 +51,6 @@ def policy_reply(config, messages, *, context, **capabilities):
         context.raise_if_cancelled()
         raise ValueError('Selected Policy or its verified model connections are unavailable. Configure LLM Policies.') from None
     context.raise_if_cancelled()
-    discovery_options=({'advisory_discovery_task':discovery_task,
-                        'discovery_metadata':capabilities.get('policy_discovery_metadata'),
-                        'approval_handler':capabilities.get('policy_approval_handler')}
-                       if discovery_task is not None else {})
     if sequence is not None:
         outcome=run_two_policy_operations(messages,selected,context,sequence,
             capabilities.get('policy_discovery_metadata'),capabilities.get('policy_approval_handler'),
@@ -64,6 +60,21 @@ def policy_reply(config, messages, *, context, **capabilities):
             capabilities.get('policy_discovery_metadata'),capabilities.get('policy_approval_handler'),
             capabilities.get('policy_execution_activity'))
     else:
+        ui_status=capabilities.get('policy_discovery_status')
+        if (type(ui_status) is not dict or ui_status.get('status') not in
+                ('complete','empty','in_progress','failed','cancelled','unavailable') or
+                set(ui_status)-{'status','total','completed','failed'} or
+                any(type(ui_status.get(key)) is not int or ui_status[key]<0
+                    for key in ('total','completed','failed') if key in ui_status)):
+            ui_status={'status':'unavailable'}
+        from yes_man_policy_tool_registry import project_policy_capabilities_for_discovery
+        projection=project_policy_capabilities_for_discovery(
+            capabilities.get('policy_discovery_metadata',{}),ui_status)
+        discovery_options={'capability_projection':projection,'ui_discovery_status':ui_status}
+        if discovery_task is not None:
+            discovery_options.update({'advisory_discovery_task':discovery_task,
+                'discovery_metadata':capabilities.get('policy_discovery_metadata'),
+                'approval_handler':capabilities.get('policy_approval_handler')})
         outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
     if (sequence is not None and sequence_report_handler is not None and
             (outcome['status'] in ('success','cancelled') or context.is_cancelled())):
