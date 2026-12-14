@@ -6,6 +6,12 @@ import json
 import mcp_servers
 from yes_man_mcp_runtime import eligible_tools, model_tool_definitions, build_tool_mapping
 
+MAX_CAPABILITY_TOOLS = 64
+MAX_CAPABILITY_PARAMETERS_PER_TOOL = 24
+MAX_CAPABILITY_PARAMETER_NAME_CHARS = 128
+MAX_CAPABILITY_DESCRIPTION_CHARS = 512
+MAX_CAPABILITY_BYTES = 32 * 1024
+
 
 def _configuration_token(document):
     return hashlib.sha256(json.dumps(document,sort_keys=True,ensure_ascii=True,
@@ -81,6 +87,103 @@ def build_policy_tool_registry(discovery_by_server):
         return {'tools':tools,'tool_mapping':mapping,'configuration_token':_configuration_token(document)}
     except Exception:
         raise ValueError('Policy MCP metadata is unavailable, invalid, or changed.') from None
+
+
+def _parameter_summary(schema):
+    """Project only bounded top-level names/types/required bits from JSON Schema."""
+    properties=schema.get('properties',{})
+    required=schema.get('required',[])
+    if type(properties) is not dict or type(required) is not list or any(type(key) is not str for key in properties):
+        raise ValueError
+    if any(type(name) is not str for name in required) or len(set(required))!=len(required): raise ValueError
+    required_names=set(required)
+    type_names={'null','boolean','object','array','number','integer','string'}
+    summaries=[]
+    names=sorted(set(properties)|required_names)
+    omitted=max(0,len(names)-MAX_CAPABILITY_PARAMETERS_PER_TOOL)
+    for name in names[:MAX_CAPABILITY_PARAMETERS_PER_TOOL]:
+        definition=properties.get(name,{})
+        if type(definition) is not dict: raise ValueError
+        value=definition.get('type')
+        if value is None:
+            parameter_type='unspecified'
+        elif type(value) is str and value in type_names:
+            parameter_type=value
+        elif (type(value) is list and value and
+              all(type(item) is str and item in type_names for item in value)):
+            parameter_type=' | '.join(value)
+        else:
+            raise ValueError
+        if len(name)>MAX_CAPABILITY_PARAMETER_NAME_CHARS:
+            omitted+=1
+            continue
+        summaries.append({'name':name,'type':parameter_type,'required':name in required_names})
+    summary_complete=not any(key in schema for key in
+        ('$ref','allOf','anyOf','oneOf','not','patternProperties'))
+    if schema.get('additionalProperties',True) is not False: summary_complete=False
+    return summaries,omitted,summary_complete
+
+
+def project_policy_capabilities(registry_snapshot, *, discovery_status='complete'):
+    """Return a bounded model-safe projection without local dispatch metadata.
+
+    discovery_status must be the UI-owned completeness state. A complete empty
+    registry means there are no currently eligible tools; incomplete metadata
+    remains explicitly incomplete. Unavailable discovery is represented only
+    by passing None. Snapshot tokens/mappings are revalidated locally and never
+    appear in the returned projection. Descriptions and names remain untrusted
+    data; this projection grants no permission, approval, or dispatch capability.
+    """
+    if discovery_status not in ('complete','incomplete','unavailable'):
+        raise ValueError('Policy capability catalog is invalid or unavailable.')
+    if discovery_status=='unavailable':
+        if registry_snapshot is not None:
+            raise ValueError('Policy capability catalog is invalid or unavailable.')
+        return {'status':'unavailable','tools':[],'omitted_tool_count':0}
+    try:
+        if (type(registry_snapshot) is not dict or
+                set(registry_snapshot)!={'tools','tool_mapping','configuration_token'} or
+                type(registry_snapshot['tools']) is not list):
+            raise ValueError
+        snapshot=deepcopy(registry_snapshot)
+        names=[tool['canonical_name'] for tool in snapshot['tools']]
+        # Empty selection still revalidates the entire snapshot, including exact
+        # identity mapping, current enabled permissions and configuration token.
+        select_policy_tools(snapshot,[],limit=max(1,len(names)))
+        projection=[]
+        omitted_tools=max(0,len(snapshot['tools'])-MAX_CAPABILITY_TOOLS)
+        incomplete=discovery_status=='incomplete' or omitted_tools>0
+        for tool in snapshot['tools'][:MAX_CAPABILITY_TOOLS]:
+            if (type(tool) is not dict or type(tool.get('canonical_name')) is not str or
+                    not tool['canonical_name'] or type(tool.get('description')) is not str or
+                    type(tool.get('inputSchema')) is not dict):
+                raise ValueError
+            description=tool['description']
+            parameters,omitted_parameters,summary_complete=_parameter_summary(tool['inputSchema'])
+            item={'canonical_name':tool['canonical_name'],
+                  'description':description[:MAX_CAPABILITY_DESCRIPTION_CHARS],
+                  'description_truncated':len(description)>MAX_CAPABILITY_DESCRIPTION_CHARS,
+                  'parameters':parameters,
+                  'parameters_complete':omitted_parameters==0 and summary_complete,
+                  'omitted_parameter_count':omitted_parameters}
+            if omitted_parameters or not summary_complete or item['description_truncated']:
+                incomplete=True
+            candidate=projection+[item]
+            encoded=json.dumps({'status':'incomplete' if incomplete else 'complete',
+                                'tools':candidate,'omitted_tool_count':omitted_tools},
+                               ensure_ascii=True,separators=(',',':'),allow_nan=False).encode('utf-8')
+            if len(encoded)>MAX_CAPABILITY_BYTES:
+                omitted_tools=len(snapshot['tools'])-len(projection)
+                incomplete=True
+                break
+            projection.append(item)
+        result={'status':'incomplete' if incomplete else 'complete',
+                'tools':projection,'omitted_tool_count':omitted_tools}
+        if len(json.dumps(result,ensure_ascii=True,separators=(',',':'),allow_nan=False).encode('utf-8'))>MAX_CAPABILITY_BYTES:
+            raise ValueError
+        return result
+    except Exception:
+        raise ValueError('Policy capability catalog is invalid, unavailable, stale, or exceeds its limit.') from None
 
 
 def select_policy_tools(registry_snapshot, canonical_names, limit=5):
