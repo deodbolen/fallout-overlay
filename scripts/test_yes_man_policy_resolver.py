@@ -40,8 +40,8 @@ class PolicyResolverTests(unittest.TestCase):
         patched.start(); self.addCleanup(patched.stop)
         self.first = self.reserve('One'); self.bind(self.first)
         self.second = self.reserve('Two'); self.bind(self.second)
-        self.policy = {'schema_version':1, 'id':'policy-1', 'name':'Policy', 'default_llm':self.first,
-                       'roles':{'reasoning':self.second}}
+        self.policy = {'schema_version':2, 'id':'policy-1', 'name':'Policy', 'default_llm':self.first,
+                       'roles':{'reasoning':self.second, 'routing':self.second}}
 
     def test_secret_free_catalog_and_correct_explicit_role(self):
         catalog = identities.catalog()
@@ -50,14 +50,16 @@ class PolicyResolverTests(unittest.TestCase):
         for forbidden in ('private-secret', 'api_key', 'url', 'Original', 'nonce'):
             self.assertNotIn(forbidden, json.dumps(catalog))
         original = deepcopy(self.policy)
-        result = resolver.resolve_role(self.policy, 'reasoning', expected_revision=catalog['revision'])
-        self.assertEqual(result['id'], self.second)
-        self.assertEqual(result['record_id'], self.identifier('Two'))
-        self.assertEqual(result['connection']['model'], 'Second')
-        self.assertEqual(result['connection']['api_key'], 'private-secret')
-        self.assertEqual(result['policy_id'], 'policy-1')
-        self.assertEqual(result['role'], 'reasoning')
-        self.assertEqual(set(result['connection']), set(yes_man.CONNECTION_FIELDS))
+        for role in ('reasoning', 'routing'):
+            with self.subTest(role=role):
+                result = resolver.resolve_role(self.policy, role, expected_revision=catalog['revision'])
+                self.assertEqual(result['id'], self.second)
+                self.assertEqual(result['record_id'], self.identifier('Two'))
+                self.assertEqual(result['connection']['model'], 'Second')
+                self.assertEqual(result['connection']['api_key'], 'private-secret')
+                self.assertEqual(result['policy_id'], 'policy-1')
+                self.assertEqual(result['role'], role)
+                self.assertEqual(set(result['connection']), set(yes_man.CONNECTION_FIELDS))
         self.assertEqual(self.policy, original)
 
     def test_default_inheritance_for_each_missing_role(self):
@@ -82,11 +84,12 @@ class PolicyResolverTests(unittest.TestCase):
 
     def test_invalid_explicit_assignments_never_use_default_or_standard(self):
         unknown = 'llm_'+'0'*32
-        for assignment in (unknown, 'One', '', None, True, {}, []):
-            with self.subTest(assignment=assignment), patch('yes_man.reply') as reply:
-                with self.assertRaises(ValueError):
-                    resolver.resolve_role(dict(self.policy, roles={'reasoning':assignment}), 'reasoning')
-                reply.assert_not_called()
+        for role in ('reasoning', 'routing'):
+            for assignment in (unknown, 'One', '', None, True, {}, []):
+                with self.subTest(role=role, assignment=assignment), patch('yes_man.reply') as reply:
+                    with self.assertRaises(ValueError):
+                        resolver.resolve_role(dict(self.policy, roles={role:assignment}), role)
+                    reply.assert_not_called()
         with self.assertRaises(ValueError): resolver.resolve_role(dict(self.policy, default_llm=unknown), 'reasoning')
         with self.assertRaises(ValueError): resolver.resolve_role(self.policy, 'unknown')
 
