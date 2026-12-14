@@ -99,7 +99,8 @@ def _policy_view_lines(policy, connections, width):
                 else '  Unavailable connection (missing or not verified)']
     lines.extend(assignment(policy['default_llm']))
     for role,label in (('reasoning','Reasoning'),('personality','Personality'),
-                       ('tool_discovery','Tool discovery'),('tool_execution','Tool execution')):
+                       ('tool_discovery','Tool discovery'),('tool_execution','Tool execution'),
+                       ('routing','Routing')):
         explicit=role in policy['roles']
         reference=policy['roles'][role] if explicit else policy['default_llm']
         lines.extend(['',label+(' (explicit):' if explicit else ' (inherited from Default LLM):')])
@@ -157,10 +158,11 @@ def _policy_editor(nav,view,policy=None):
                                  [policy['default_llm'],*policy['roles'].values()]):
         _policy_details(nav,policy,connections)
         return
-    draft=({'schema_version':1,'id':'policy_'+uuid4().hex,'name':'','default_llm':None,'roles':{}}
+    draft=({'schema_version':2,'id':'policy_'+uuid4().hex,'name':'','default_llm':None,'roles':{}}
            if policy is None else dict(policy,roles=dict(policy['roles'])))
     roles=(('reasoning','Reasoning'),('personality','Personality'),
-           ('tool_discovery','Tool Discovery'),('tool_execution','Tool Execution'))
+           ('tool_discovery','Tool Discovery'),('tool_execution','Tool Execution'),
+           ('routing','Routing'))
     message='Configuration only. '+POLICY_UNAVAILABLE
     def label(reference):
         if reference is None: return '(required)'
