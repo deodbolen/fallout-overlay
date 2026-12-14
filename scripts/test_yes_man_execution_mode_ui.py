@@ -150,8 +150,8 @@ class ExecutionModeUITests(unittest.TestCase):
         harness = thinking.ThinkingIndicatorTests()
         original = ui._begin_request
         captured = []
-        def begin(nav):
-            result = original(nav)
+        def begin(nav, *, expected_mode=None):
+            result = original(nav, expected_mode=expected_mode)
             captured.append(nav)
             return result
         original_cancel = ui.RequestContext.cancel
