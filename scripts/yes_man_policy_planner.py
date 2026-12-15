@@ -8,7 +8,7 @@ def plan_next_stage(snapshot, outcome):
     outcome is {request_id, stage_id, decision, mcp_calls?}. stage_id is None
     initially, otherwise the latest completed stage token. Decisions are trusted
     application facts, NEVER raw model routing suggestions or output fields:
-    initial simple_chat/reason/explicit_operation; reasoning answer/need_tools/need_reasoning;
+    initial routing/simple_chat/reason/explicit_operation; reasoning answer/need_tools/need_reasoning;
     discovery tools_selected/propose_tool/no_tools/need_reasoning; execution
     answer/need_reasoning/need_tools; personality final.
 
@@ -42,6 +42,12 @@ def plan_next_stage(snapshot, outcome):
         if type(decision) is not str: raise ValueError
         previous=last['role'] if last else None
         operation_id=outcome.get('operation_id')
+        if decision=='routing':
+            if (last is not None or operation_id is not None or 'mcp_calls' in outcome or
+                    snapshot.get('execution_target') is not None or
+                    snapshot.get('single_operation_discovery') is True or
+                    snapshot.get('operation_ledger',{}).get('records')):
+                raise ValueError
         if decision=='explicit_operation':
             from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
             import re
@@ -55,7 +61,7 @@ def plan_next_stage(snapshot, outcome):
                     snapshot.get('execution_target') is not None or
                     type(snapshot['remaining']['mcp_calls']) is not int or snapshot['remaining']['mcp_calls']!=1 or
                     snapshot['remaining']['discovery_requests']!=1): raise ValueError
-        transitions={None:{'simple_chat':'personality','reason':'reasoning',
+        transitions={None:{'routing':'routing','simple_chat':'personality','reason':'reasoning',
                            'explicit_operation':'tool_discovery','natural_operation':'tool_discovery'},
                      'reasoning':{'answer':'personality','need_tools':'tool_discovery','need_reasoning':'reasoning'},
                      'tool_discovery':{'tools_selected':'tool_execution','propose_tool':'tool_execution',

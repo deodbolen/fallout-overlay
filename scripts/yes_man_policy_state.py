@@ -10,6 +10,8 @@ from yes_man_llm_policy import ROLES, _ID
 from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_operation_ledger import _OperationLedger
 
+MAX_MODEL_REQUESTS=8
+
 
 def _output_snapshot(output):
     """Accept JSON stage data, never connection/configuration containers.
@@ -64,7 +66,8 @@ class PolicyRequestState:
             raise ValueError('A stable policy identity and Policy request context are required.')
         context.raise_if_cancelled()
         budgets={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
-        if any(type(value) is not int or value<0 for value in budgets.values()):
+        if (any(type(value) is not int or value<0 for value in budgets.values()) or
+                model_requests>MAX_MODEL_REQUESTS):
             raise ValueError('Policy budgets must be nonnegative integers.')
         if execution_target is not None and (type(execution_target) is not str or not execution_target or mcp_calls!=1):
             raise ValueError('An explicit single-call target requires exactly one MCP reservation.')
@@ -396,6 +399,11 @@ class PolicyRequestState:
             if any(stage['name']==name or stage['status']=='pending' for stage in self._stages):
                 raise ValueError('Policy stage is pending or cannot be replayed.')
             costs={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
+            if role=='routing' and (
+                    costs!={'model_requests':1,'discovery_requests':0,'mcp_calls':0} or
+                    operation_id is not None or self._stages or self._execution_target is not None or
+                    self._single_operation_discovery or self._operations._latest):
+                raise ValueError('Routing requires one initial, non-executable model reservation.')
             allowance=self._remaining
             prepaid=False
             if self._continuation_contract is not None:
@@ -414,7 +422,7 @@ class PolicyRequestState:
                         if prior.get('operation_id')==operation_id:
                             for key,cost in prior['costs'].items(): allowance[key]-=cost
                     prepaid=True
-                elif role not in ('reasoning','personality') or discovery_requests!=0:
+                elif role not in ('routing','reasoning','personality') or discovery_requests!=0:
                     raise ValueError('Tool stages require an operation reservation.')
                 if model_requests!=1 or discovery_requests!=int(role=='tool_discovery'):
                     raise ValueError('Sequential model stages require their exact reserved costs.')
@@ -441,12 +449,12 @@ class PolicyRequestState:
             stage.update(status='completed',output=owned)
 
     def claim_model_stage(self, token, *, expected_snapshot):
-        """Burn one already-budgeted reasoning/final model invocation, no I/O."""
+        """Burn one already-budgeted Routing, reasoning, or final model invocation."""
         with self._lock:
             self._active(new_work=True)
             stage=self._pending(token)
             if expected_snapshot!=self.snapshot(): raise ValueError('Policy model stage is stale.')
-            if (stage['role'] not in ('reasoning','personality') or stage['costs']['model_requests']!=1 or
+            if (stage['role'] not in ('routing','reasoning','personality') or stage['costs']['model_requests']!=1 or
                     stage.get('model_invocation_claimed')):
                 raise ValueError('Policy model stage is not reserved or was already invoked.')
             stage['model_invocation_claimed']=True

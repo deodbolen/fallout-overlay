@@ -125,7 +125,10 @@ class PolicyModelContinuation:
     contract; it cannot be resumed by this boundary. Failures consume stage
     reservations without retries/fallback. Cancellation discards late output.
     Model text is untrusted; no stage decision is derived from it. Live Policy
-    routing stays unavailable. Existing 90-second socket timeout is unchanged.
+    Routing can be explicitly reserved and invoked once against the stored
+    capability projection. It returns only a validated advisory proposal and
+    does not schedule or execute operations. Existing 90-second socket timeout
+    is unchanged.
     read_only=True adds an explicit no-external-actions instruction for isolated
     read-only orchestration; it does not create capabilities or route requests.
     """
@@ -170,9 +173,68 @@ class PolicyModelContinuation:
         self._context.raise_if_cancelled()
         outcome=deepcopy(classified_outcome)
         plan=plan_next_stage(self._state.snapshot(),outcome)
-        if plan['status']!='ready' or plan['role'] not in ('reasoning','personality'):
-            raise ValueError('This boundary reserves reasoning or final personality stages only.')
+        if plan['status']!='ready' or plan['role'] not in ('routing','reasoning','personality'):
+            raise ValueError('This boundary reserves Routing, reasoning, or final personality stages only.')
         return dispatch_next_stage(self._state,outcome)
+
+    def invoke_routing(self, stage_id, request):
+        """Invoke one already-reserved Routing stage without execution authority.
+
+        The caller supplies the structured request built from this continuation's
+        trusted capability projection. The response is parsed against that same
+        projection, retained as normalized proposal data, and never schedules a
+        stage or dispatches an operation.
+        """
+        context=self._context
+        context.raise_if_cancelled()
+        claimed=False
+        snapshot=None
+        try:
+            if threading.current_thread() is threading.main_thread(): raise ValueError
+            snapshot=self._state.snapshot()
+            if (snapshot['status']!='pending' or snapshot['policy_id']!=self._policy['policy_id'] or
+                    not snapshot['stages']): raise ValueError
+            stage=snapshot['stages'][-1]
+            if (stage['id']!=stage_id or stage['status']!='pending' or stage['role']!='routing' or
+                    stage['costs']!={'model_requests':1,'discovery_requests':0,'mcp_calls':0}):
+                raise ValueError
+            if (type(request) is not dict or set(request)!={'messages','tool_definitions'} or
+                    request['tool_definitions']!=[] or type(request['messages']) is not list or
+                    not request['messages'] or len(request['messages'])>32 or
+                    self._capability_projection is None): raise ValueError
+            messages=[]
+            for message in request['messages']:
+                if (type(message) is not dict or set(message)!={'role','content'} or
+                        message['role'] not in ('system','user','assistant') or
+                        type(message['content']) is not str or len(message['content'])>16384):
+                    raise ValueError
+                messages.append({'role':message['role'],'content':message['content']})
+            request={'messages':messages,'tool_definitions':[]}
+            if len(json.dumps(request,ensure_ascii=True,allow_nan=False))>32768: raise ValueError
+            self._state.claim_model_stage(stage_id,expected_snapshot=snapshot)
+            claimed=True
+            context.raise_if_cancelled()
+            with model_role('routing'):
+                result=_invoke_policy_model(self._policy,'routing',request,context)
+            context.raise_if_cancelled()
+            if (type(result) is not dict or result.get('status')!='success' or
+                    result.get('tool_calls') or type(result.get('text')) is not str or
+                    len(result['text'])>16384): raise ValueError
+            from yes_man_policy_routing import parse_routing_proposal
+            proposal=parse_routing_proposal(result['text'],self._capability_projection)
+            context.raise_if_cancelled()
+            self._state.complete_stage(stage_id,{'proposal':proposal})
+            return {'status':'success','role':'routing','proposal':proposal,
+                    'stage_id':stage_id,'request_id':snapshot['request_id']}
+        except RequestCancelled:
+            self._state.snapshot()
+            raise
+        except Exception:
+            context.raise_if_cancelled()
+            try: self._state.fail_stage(stage_id)
+            except ValueError: pass
+            return {'status':'error','reason':'routing_invocation_or_proposal_rejected',
+                    'error':'Policy Routing is invalid, unavailable, or failed. No retry was attempted.'}
 
     def invoke(self, stage_id, conversation):
         context=self._context
