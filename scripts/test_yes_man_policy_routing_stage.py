@@ -7,6 +7,7 @@ from unittest.mock import patch
 from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_policy_state import MAX_MODEL_REQUESTS, PolicyRequestState
 from yes_man_policy_continuation_gate import SEQUENTIAL_LIMITS
+from yes_man_policy_budget import MODEL_REQUEST_BUDGET
 from yes_man_request import RequestCancelled, RequestContext
 
 
@@ -110,7 +111,7 @@ class PolicyRoutingStageTests(TestCase):
         main_result=continuation.invoke_routing(plan['stage_id'],self.request)
         self.assertEqual(main_result['status'],'error')
         self.assertEqual(self.invoke.call_count,0)
-        self.assertEqual(state.snapshot()['remaining']['model_requests'],5)
+        self.assertEqual(state.snapshot()['remaining']['model_requests'],MODEL_REQUEST_BUDGET-1)
 
         state=self.state()
         continuation=self.continuation(state)
@@ -132,7 +133,7 @@ class PolicyRoutingStageTests(TestCase):
         with self.assertRaises(RequestCancelled):
             continuation.invoke_routing(plan['stage_id'],self.request)
         self.assertEqual(state.snapshot()['status'],'cancelled')
-        self.assertEqual(state.snapshot()['remaining']['model_requests'],5)
+        self.assertEqual(state.snapshot()['remaining']['model_requests'],MODEL_REQUEST_BUDGET-1)
         self.assertEqual(self.invoke.call_count,0)
 
         self.context=RequestContext('policy')
@@ -168,7 +169,9 @@ class PolicyRoutingStageTests(TestCase):
     def test_model_budget_cannot_exceed_existing_absolute_limit(self):
         state=self.state(models=MAX_MODEL_REQUESTS)
         self.assertEqual(state.snapshot()['remaining']['model_requests'],MAX_MODEL_REQUESTS)
+        self.assertEqual(MAX_MODEL_REQUESTS,MODEL_REQUEST_BUDGET)
         with self.assertRaises(ValueError): self.state(models=MAX_MODEL_REQUESTS+1)
+        self.assertEqual(self.state(models=3).snapshot()['remaining']['model_requests'],3)
         self.dispatch_mock.assert_not_called()
 
     def test_sequential_workflow_deadline_rejects_routing_before_invocation(self):
@@ -198,7 +201,7 @@ class PolicyRoutingStageTests(TestCase):
         result=self.worker(continuation.invoke_routing,plan['stage_id'],self.request)
         self.assertEqual(result['status'],'error')
         self.assertEqual(state.snapshot()['status'],'failed')
-        self.assertEqual(state.snapshot()['remaining']['model_requests'],5)
+        self.assertEqual(state.snapshot()['remaining']['model_requests'],MODEL_REQUEST_BUDGET-1)
         self.assertEqual(self.invoke.call_count,1)
         self.dispatch_mock.assert_not_called()
 

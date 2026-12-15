@@ -12,11 +12,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 from yes_man_request import RequestContext
-from yes_man_policy_state import PolicyRequestState
+from yes_man_policy_state import MAX_MODEL_REQUESTS, PolicyRequestState
 from yes_man_policy_discovery import PolicyDiscoverySession
 from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_policy_mcp_execution import PolicyMcpExecutionPreparation
-from yes_man_policy_continuation_gate import decide_continuation
+from yes_man_policy_continuation_gate import (OPERATION_COST, SEQUENTIAL_LIMITS,
+                                               decide_continuation)
+from yes_man_policy_budget import MODEL_REQUEST_BUDGET
 from yes_man_mcp_runtime import model_tool_definitions, build_tool_mapping
 
 
@@ -83,7 +85,7 @@ class PolicyReservationTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as worker:
             return worker.submit(function,*args,**kwargs).result(timeout=5)
 
-    def state(self,*,models=8,discovery=3,mcp=2):
+    def state(self,*,models=MODEL_REQUEST_BUDGET,discovery=3,mcp=2):
         return PolicyRequestState(self.policy['policy_id'],self.context,
                                   model_requests=models,discovery_requests=discovery,mcp_calls=mcp)
 
@@ -105,6 +107,48 @@ class PolicyReservationTests(unittest.TestCase):
         owner=PolicyMcpExecutionPreparation(session,state,self.context)
         call=owner.prepare(handoff,self.name,{},self.metadata)
         return owner,call,handoff
+
+    def capture_budget_then_stop(self,captured):
+        def stop(state,*_args,**_kwargs):
+            captured.update(state.snapshot()['remaining'])
+            raise RuntimeError('Stop before any model invocation.')
+        return stop
+
+    def test_read_only_conversation_uses_central_model_budget(self):
+        import yes_man_policy_conversation as conversation
+        selected={'policy_id':self.policy['policy_id'],'policy_revision':1,
+                  'selection_revision':1,'revision':{}}
+        captured={}
+        with patch.object(conversation,'resolve_selected_roles',return_value=selected), \
+             patch.object(conversation,'PolicyModelContinuation',
+                          side_effect=self.capture_budget_then_stop(captured)):
+            result=self.worker(conversation.orchestrate_read_only_policy,
+                [{'role':'user','content':'Hello.'}],selected,self.context,
+                path='simple_chat',requires_tools=False)
+        self.assertEqual(result['status'],'error')
+        self.assertEqual(captured['model_requests'],MODEL_REQUEST_BUDGET)
+        self.assertEqual(captured['discovery_requests'],0)
+        self.assertEqual(captured['mcp_calls'],0)
+        self.model.assert_not_called()
+        self.dispatch.assert_not_called()
+
+    def test_single_operation_uses_central_model_budget(self):
+        import yes_man_policy_operation as operation
+        target=self.name
+        messages=[{'role':'user','content':'Execute MCP tool '+target+': List items.'}]
+        intent=operation.explicit_policy_operation(messages)
+        captured={}
+        with patch.object(operation,'build_policy_tool_registry',return_value=self.registry), \
+             patch.object(operation,'PolicyModelContinuation',
+                          side_effect=self.capture_budget_then_stop(captured)):
+            result=self.worker(operation.run_single_policy_operation,messages,self.policy,
+                self.context,intent,self.metadata,lambda *_args:None,lambda *_args:None)
+        self.assertEqual(result['status'],'error')
+        self.assertEqual(captured['model_requests'],MODEL_REQUEST_BUDGET)
+        self.assertEqual(captured['discovery_requests'],1)
+        self.assertEqual(captured['mcp_calls'],1)
+        self.model.assert_not_called()
+        self.dispatch.assert_not_called()
 
     def send(self,owner,call):
         outcomes=[]
@@ -154,7 +198,7 @@ class PolicyReservationTests(unittest.TestCase):
     def test_third_execution_cannot_exceed_two_mcp_attempt_reservations(self):
         # Discovery has separate headroom so the third handoff fails on MCP
         # capacity, rather than being masked by the discovery/model budgets.
-        state=self.state(models=8,discovery=3,mcp=2); session=self.session(maximum=3)
+        state=self.state(models=MODEL_REQUEST_BUDGET,discovery=3,mcp=2); session=self.session(maximum=3)
         for index in range(2):
             owner,call,handoff=self.prepared(state,session,index)
             outcome=self.send(owner,call)
@@ -198,22 +242,31 @@ class PolicyReservationTests(unittest.TestCase):
         self.assertEqual(state.snapshot()['remaining'],before)
         self.dispatch.assert_not_called()
 
-    def test_ninth_model_reservation_stops_before_invocation_or_dispatch(self):
-        state=self.state(models=8,discovery=0,mcp=0)
+    def test_seventeenth_model_reservation_stops_before_invocation_or_dispatch(self):
+        state=self.state(models=MODEL_REQUEST_BUDGET,discovery=0,mcp=0)
         continuation=PolicyModelContinuation(state,self.policy,self.context,read_only=True)
         history=[{'role':'user','content':'Synthetic conversation.'}]
-        for index in range(8):
+        for index in range(MODEL_REQUEST_BUDGET):
             stage=state.begin_stage('reasoning_'+str(index),'reasoning',model_requests=1)
             result=self.worker(continuation.invoke,stage,history)
             self.assertEqual(result['status'],'success')
         before=state.snapshot()
         with self.assertRaises(ValueError):
-            stage=state.begin_stage('reasoning_8','reasoning',model_requests=1)
+            stage=state.begin_stage('reasoning_'+str(MODEL_REQUEST_BUDGET),'reasoning',model_requests=1)
             self.worker(continuation.invoke,stage,history)
-        self.assertEqual(self.model.call_count,8)
+        self.assertEqual(self.model.call_count,MODEL_REQUEST_BUDGET)
         self.assertEqual(before['remaining']['model_requests'],0)
         self.assertEqual(state.snapshot(),before)
         self.dispatch.assert_not_called()
+
+    def test_policy_state_default_smaller_budget_and_compatibility_alias(self):
+        state=PolicyRequestState(self.policy['policy_id'],self.context)
+        self.assertEqual(state.snapshot()['remaining']['model_requests'],MODEL_REQUEST_BUDGET)
+        self.assertEqual(MAX_MODEL_REQUESTS,MODEL_REQUEST_BUDGET)
+        smaller=self.state(models=3,discovery=0,mcp=0)
+        self.assertEqual(smaller.snapshot()['remaining']['model_requests'],3)
+        with self.assertRaises(ValueError):
+            self.state(models=MODEL_REQUEST_BUDGET+1,discovery=0,mcp=0)
 
     def test_completed_model_stage_cannot_invoke_again(self):
         state=self.state(models=2)
@@ -296,15 +349,18 @@ class PolicyReservationTests(unittest.TestCase):
     def test_sequential_reservation_replay_and_cancellation_never_refund(self):
         state=PolicyRequestState.for_bounded_continuation(self.policy['policy_id'],self.context,
                     workflow_timeout_seconds=600,enable_execution=True)
-        self.assertEqual(state.snapshot()['remaining'],
-                         {'mcp_calls':2,'discovery_requests':2,'model_requests':8})
+        expected_initial={key:SEQUENTIAL_LIMITS[key] for key in
+                          ('mcp_calls','discovery_requests','model_requests')}
+        self.assertEqual(state.snapshot()['remaining'],expected_initial)
         operation=state.create_operation(expected_snapshot=state.snapshot())
         decision=state.reserve_continuation(operation['operation_id'],context=self.context,
                                             expected_snapshot=state.snapshot())
         self.assertEqual(decision['decision'],'continue')
         self.assertIs(decision['execution_authorized'],False)
         before=state.snapshot()
-        self.assertEqual(before['remaining'],{'mcp_calls':1,'discovery_requests':1,'model_requests':5})
+        expected=dict(expected_initial)
+        for name,cost in OPERATION_COST.items(): expected[name]-=cost
+        self.assertEqual(before['remaining'],expected)
         replay=state.reserve_continuation(operation['operation_id'],context=self.context,
                                           expected_snapshot=state.snapshot())
         self.assertEqual(replay['decision'],'stop_invalid')
@@ -319,14 +375,21 @@ class PolicyReservationTests(unittest.TestCase):
                     workflow_timeout_seconds=600,enable_execution=True)
         operation=state.create_operation(expected_snapshot=state.snapshot())
         original=state.snapshot()
-        for field,remaining in (('mcp_calls',0),('discovery_requests',0),('model_requests',2),
-                                ('model_requests',3)):
+        for field,remaining in (('mcp_calls',0),('discovery_requests',0),
+                                ('model_requests',OPERATION_COST['model_requests']-1),
+                                ('model_requests',OPERATION_COST['model_requests'])):
             with self.subTest(field=field,remaining=remaining):
                 snapshot=deepcopy(original)
                 snapshot['remaining'][field]=remaining
                 decision=decide_continuation(snapshot,operation['operation_id'],now=0)
                 self.assertEqual(decision['decision'],'stop_budget_exhausted')
                 self.assertEqual(state.snapshot(),original)
+        enough=deepcopy(original)
+        enough['remaining']['model_requests']=OPERATION_COST['model_requests']+1
+        decision=decide_continuation(enough,operation['operation_id'],now=0)
+        self.assertEqual(decision['decision'],'continue')
+        self.assertIs(decision['execution_authorized'],False)
+        self.assertEqual(state.snapshot(),original)
         self.discovery.assert_not_called()
         self.model.assert_not_called()
         self.dispatch.assert_not_called()
