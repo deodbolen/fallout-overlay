@@ -1,10 +1,10 @@
 """Pure, bounded provenance checks for untrusted Policy MCP arguments.
 
-This module does not authorize, prepare, or dispatch calls. User values are
-currently supported only when the original user message is one strict JSON
-object. Sequential MCP values require the owning state's existing verified
-dependency receipt. Natural-language extraction and schema defaults are out
-of scope.
+This module does not authorize, prepare, or dispatch calls. User values can be
+bound from a strict JSON object or exact, unique character spans in the original
+user message. Span matching proves literal presence only. Sequential MCP values
+require the owning state's existing verified dependency receipt. Natural-
+language extraction and schema defaults are out of scope.
 """
 from copy import deepcopy
 import hashlib
@@ -71,6 +71,30 @@ def _field(value,pointer):
     return value
 
 
+def _span_value(source):
+    """Read a JSON literal exactly, or retain an unquoted span as a string."""
+    try:
+        value=json.loads(source,object_pairs_hook=_pairs,parse_constant=_constant)
+    except Exception:
+        return source
+    if type(value) in (dict,list,str,bool,int,float) or value is None:
+        return value
+    raise ValueError
+
+
+def _unique_occurrence(text,source,start,end):
+    """Require one complete literal occurrence at the supplied offsets."""
+    if text[start:end]!=source: return False
+    if source and source[0].isalnum() and start and (text[start-1].isalnum() or text[start-1]=='_'):
+        return False
+    if source and source[-1].isalnum() and end<len(text) and (text[end].isalnum() or text[end]=='_'):
+        return False
+    found=text.find(source)
+    if found<0: return False
+    if text.find(source,found+1)>=0: return False
+    return found==start
+
+
 def _value_paths(value,pointer=''):
     """Paths for every terminal value, including empty containers."""
     if type(value) is dict and value:
@@ -108,13 +132,18 @@ def _invalid(reason):
 
 def validate_argument_provenance(*,request_id,user_input_request_id,state_snapshot,canonical_name,definition,
                                  expected_definition_sha256,candidate_arguments,
-                                 original_user_message,user_bindings=(),operation_id=None,
+                                 original_user_message,user_bindings=(),span_bindings=(),operation_id=None,
                                  expected_configuration_token=None):
     """Validate argument schema and exact application-verifiable provenance.
 
     ``user_bindings`` is an application-owned list of exact
     ``{argument_pointer, source_pointer}`` records into a strict JSON object
-    supplied as the complete original user message. It is not model output.
+    supplied as the complete original user message. ``span_bindings`` contains
+    exact ``{argument_pointer, start, end}`` records, where offsets are
+    zero-based Python character offsets and ``end`` is exclusive. Both lists
+    are untrusted inputs and are independently checked against the original
+    message and candidate values. Neither is accepted from model output without
+    these checks.
     For prior MCP values, pass the owning request snapshot and operation ID
     whose dependency receipt was created by PolicyRequestState. The existing
     receipt proves the exact candidate arguments and its source pointers.
@@ -141,7 +170,8 @@ def validate_argument_provenance(*,request_id,user_input_request_id,state_snapsh
             return _invalid('definition_digest_mismatch')
         if type(original_user_message) is not str or len(original_user_message.encode('utf-8'))>MAX_USER_INPUT_BYTES:
             return _invalid('user_input_invalid')
-        if type(user_bindings) not in (list,tuple) or len(user_bindings)>MAX_PROVENANCE_BINDINGS:
+        if (type(user_bindings) not in (list,tuple) or type(span_bindings) not in (list,tuple) or
+                len(user_bindings)+len(span_bindings)>MAX_PROVENANCE_BINDINGS):
             return _invalid('provenance_limit_exceeded')
         try:
             user_object=json.loads(original_user_message,object_pairs_hook=_pairs,
@@ -174,6 +204,7 @@ def validate_argument_provenance(*,request_id,user_input_request_id,state_snapsh
         argument_paths=[] if arguments=={} else _value_paths(arguments)
         binding_paths=[]
         records=[]
+        span_ranges=[]
         user_digest=hashlib.sha256(original_user_message.encode('utf-8')).hexdigest()
         for binding in user_bindings:
             if type(binding) is not dict or set(binding)!={'argument_pointer','source_pointer'}:
@@ -191,6 +222,33 @@ def validate_argument_provenance(*,request_id,user_input_request_id,state_snapsh
             records.append({'source':'user_json','argument_pointer':argument_pointer,
                             'source_pointer':source_pointer,'user_message_sha256':user_digest,
                             'value_sha256':_digest(value)})
+
+        for binding in span_bindings:
+            if type(binding) is not dict or set(binding)!={'argument_pointer','start','end'}:
+                return _invalid('span_provenance_malformed')
+            argument_pointer=binding['argument_pointer']
+            start=binding['start']; end=binding['end']
+            if type(start) is not int or type(end) is not int or start<0 or end<=start or end>len(original_user_message):
+                return _invalid('span_provenance_bounds_invalid')
+            try:
+                destination=_tokens(argument_pointer)
+                value=_field(arguments,argument_pointer)
+                source=original_user_message[start:end]
+                source_value=_span_value(source)
+            except Exception:
+                return _invalid('span_provenance_reference_invalid')
+            if not _unique_occurrence(original_user_message,source,start,end):
+                return _invalid('span_provenance_ambiguous')
+            if not _exact(value,source_value):
+                return _invalid('span_provenance_value_mismatch')
+            if any(start<other_end and other_start<end for other_start,other_end in span_ranges):
+                return _invalid('span_provenance_overlap')
+            span_ranges.append((start,end))
+            binding_paths.append(destination)
+            records.append({'source':'user_span','argument_pointer':argument_pointer,
+                'start':start,'end':end,'user_message_sha256':user_digest,
+                'source_sha256':hashlib.sha256(source.encode('utf-8')).hexdigest(),
+                'value_sha256':_digest(value)})
 
         dependency_records=[]
         if operation_id is not None:
