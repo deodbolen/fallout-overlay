@@ -81,13 +81,24 @@ class PolicyRoutingProposalTests(unittest.TestCase):
             [self.dependency(source=0,result='/x',argument='/a'),
              self.dependency(source=0,result='/y',argument='/a/b',embedded=None)],
             [self.dependency(source=0,result='/x',argument='/a'),
-             self.dependency(source=0,result='/x',argument='/b',embedded=None)],
+             self.dependency(source=0,result='/x',argument='/b')],
         )
         for dependencies in cases:
             with self.subTest(dependencies=dependencies):
                 value={'outcome':'action_proposal','operations':[
                     self.operation(self.NAME_A),self.operation(self.NAME_B,'Use prior evidence.',dependencies)]}
                 self.assert_invalid(value,self.catalog())
+
+    def test_distinct_embedded_sources_with_disjoint_arguments_are_accepted(self):
+        dependencies=[
+            self.dependency(source=0,result='/x',argument='/a',embedded='/id'),
+            self.dependency(source=0,result='/x',argument='/b',embedded='/name'),
+        ]
+        value={'outcome':'action_proposal','operations':[
+            self.operation(self.NAME_A),
+            self.operation(self.NAME_B,'Use distinct preceding values.',dependencies)]}
+        parsed=self.parse(value,self.catalog())
+        self.assertEqual(parsed['operations'][1]['dependencies'],dependencies)
 
     def test_self_and_forward_dependencies_are_rejected(self):
         for source in (0,1,2):
