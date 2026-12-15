@@ -9,8 +9,10 @@ from yes_man_execution_mode import POLICY
 from yes_man_llm_policy import ROLES, _ID
 from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_operation_ledger import _OperationLedger
+from yes_man_policy_budget import MODEL_REQUEST_BUDGET
 
-MAX_MODEL_REQUESTS=8
+# Compatibility name retained for callers that inspect the state ceiling.
+MAX_MODEL_REQUESTS=MODEL_REQUEST_BUDGET
 
 
 def _output_snapshot(output):
@@ -59,7 +61,8 @@ class PolicyRequestState:
     containers are rejected, and credentials must never be embedded in text.
     This object performs no model/tool work and is not an authorization grant.
     """
-    def __init__(self, policy_id, context, *, model_requests=6, discovery_requests=3, mcp_calls=8,
+    def __init__(self, policy_id, context, *, model_requests=MODEL_REQUEST_BUDGET,
+                 discovery_requests=3, mcp_calls=8,
                  execution_target=None, single_operation_discovery=False):
         if (type(policy_id) is not str or _ID.fullmatch(policy_id) is None or
                 not isinstance(context,RequestContext) or context.execution_mode!=POLICY):
@@ -67,7 +70,7 @@ class PolicyRequestState:
         context.raise_if_cancelled()
         budgets={'model_requests':model_requests,'discovery_requests':discovery_requests,'mcp_calls':mcp_calls}
         if (any(type(value) is not int or value<0 for value in budgets.values()) or
-                model_requests>MAX_MODEL_REQUESTS):
+                model_requests>MODEL_REQUEST_BUDGET):
             raise ValueError('Policy budgets must be nonnegative integers.')
         if execution_target is not None and (type(execution_target) is not str or not execution_target or mcp_calls!=1):
             raise ValueError('An explicit single-call target requires exactly one MCP reservation.')

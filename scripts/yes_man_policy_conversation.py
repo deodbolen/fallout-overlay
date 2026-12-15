@@ -6,6 +6,7 @@ import threading
 from yes_man_execution_mode import POLICY
 from yes_man_request import RequestContext, RequestCancelled
 from yes_man_policy_state import PolicyRequestState
+from yes_man_policy_budget import MODEL_REQUEST_BUDGET
 from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_llm_policy_resolver import resolve_selected_roles
 from yes_man_policy_diagnostics import trace_conversation
@@ -150,7 +151,7 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         if current['policy_id']!=policy['policy_id']: raise ValueError
         del current  # Never copy resolved credentials into request state.
         context.raise_if_cancelled()
-        state=PolicyRequestState(policy['policy_id'],context,model_requests=6,
+        state=PolicyRequestState(policy['policy_id'],context,model_requests=MODEL_REQUEST_BUDGET,
                                  discovery_requests=3 if advisory_discovery_task is not None else 0,mcp_calls=0)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True,
             low_risk_personality=path=='simple_chat',capability_projection=capability_projection,

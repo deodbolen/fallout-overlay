@@ -1,7 +1,8 @@
 """Pure application-owned sequential continuation decisions; no work or I/O."""
 import math
+from yes_man_policy_budget import MODEL_REQUEST_BUDGET
 
-SEQUENTIAL_LIMITS={'mcp_calls':2,'discovery_requests':2,'model_requests':8,
+SEQUENTIAL_LIMITS={'mcp_calls':2,'discovery_requests':2,'model_requests':MODEL_REQUEST_BUDGET,
                    'pending_operations':1,'native_calls_per_proposal':1,'automatic_retries':0,
                    'parallel_execution':False}
 OPERATION_COST={'mcp_calls':1,'discovery_requests':1,'model_requests':3}

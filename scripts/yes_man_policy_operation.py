@@ -10,6 +10,7 @@ from yes_man_request import RequestContext, RequestCancelled
 from yes_man_execution_mode import POLICY
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN
 from yes_man_policy_state import PolicyRequestState
+from yes_man_policy_budget import MODEL_REQUEST_BUDGET
 from yes_man_policy_continuation import PolicyModelContinuation
 from yes_man_policy_planner import dispatch_next_stage
 from yes_man_policy_discovery import PolicyDiscoverySession
@@ -377,7 +378,8 @@ def run_single_policy_operation(messages, selected_policy, context, intent, disc
         policy={key:deepcopy(selected_policy[key]) for key in
                 ('policy_id','policy_revision','selection_revision','revision')}
         mark('stage_handoff','initial_operation_state_rejected')
-        state=PolicyRequestState(policy['policy_id'],context,model_requests=6,discovery_requests=1,
+        state=PolicyRequestState(policy['policy_id'],context,model_requests=MODEL_REQUEST_BUDGET,
+                                 discovery_requests=1,
                                  mcp_calls=1,execution_target=target,single_operation_discovery=natural)
         continuation=PolicyModelContinuation(state,policy,context,read_only=True)
         initial=state.snapshot()
