@@ -1,4 +1,4 @@
-"""Worker-only, request-local reasoning/final continuation; no live routing."""
+"""Worker-only request-local Routing/reasoning/personality; no tool execution."""
 from copy import deepcopy
 import json
 import threading

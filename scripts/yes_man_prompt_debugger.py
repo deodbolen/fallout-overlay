@@ -80,7 +80,8 @@ def trace_role(function):
     @wraps(function)
     def wrapped(selected_policy,role,request,context):
         # Explicit role identity only; never inspect prompts for stage names.
-        token=_stage.set(role if role in ('default','reasoning','personality','tool_discovery','tool_execution') else None)
+        token=_stage.set(role if role in ('default','routing','reasoning','personality',
+                                          'tool_discovery','tool_execution') else None)
         try:
             with interaction(context): return function(selected_policy,role,request,context)
         finally: _stage.reset(token)

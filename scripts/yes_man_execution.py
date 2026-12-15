@@ -75,13 +75,16 @@ def policy_reply(config, messages, *, context, **capabilities):
             discovery_options.update({'advisory_discovery_task':discovery_task,
                 'discovery_metadata':capabilities.get('policy_discovery_metadata'),
                 'approval_handler':capabilities.get('policy_approval_handler')})
-        outcome=orchestrate_read_only_policy(messages,selected,context,**classification,**discovery_options)
+        outcome=orchestrate_read_only_policy(messages,selected,context,**classification,
+            **discovery_options,routing_enabled=discovery_task is None)
     if (sequence is not None and sequence_report_handler is not None and
             (outcome['status'] in ('success','cancelled') or context.is_cancelled())):
         try: sequence_report_handler(outcome['sequence_report'])
         except Exception: pass  # Display failures cannot affect execution or trigger replay.
     context.raise_if_cancelled()
     if outcome['status']=='cancelled': raise RequestCancelled('Request cancelled.')
+    if outcome['status']=='success' and outcome.get('route_response') is True:
+        return outcome['text']
     if outcome['status']!='success':
         if operation is not None or sequence is not None:
             raise ValueError(outcome.get('error','Single Policy MCP operation failed. No retry was attempted.'))
@@ -94,7 +97,7 @@ def policy_reply(config, messages, *, context, **capabilities):
             diagnostic=outcome.get('diagnostic',{})
             phase=diagnostic.get('phase')
             reason=diagnostic.get('reason')
-            if (phase in ('request_validation','initial_reasoning','stage_transition','advisory_discovery',
+            if (phase in ('request_validation','routing','initial_reasoning','stage_transition','advisory_discovery',
                           'answer_reasoning','personality','final_completion') and
                     type(reason) is str and reason in _CONTINUATION_REASONS):
                 raise ValueError('Read-only Policy conversation failed [phase='+phase+'; reason='+reason+

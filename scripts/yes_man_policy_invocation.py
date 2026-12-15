@@ -1,9 +1,8 @@
-"""Internal Policy model boundary; not connected to live request routing.
+"""Internal Policy model boundary for request-bound Policy stages.
 
-Future trusted Policy orchestration must explicitly import this boundary and
-provide its original Policy-bound context. Neither the Standard reply pipeline
-nor the deliberately unavailable policy_reply entry point imports it. Importing
-this module performs no resolution, model requests or tool execution.
+Trusted Policy orchestration provides the original Policy-bound context.
+Standard Mode never imports this boundary. Importing this module performs no
+resolution, model requests or tool execution.
 """
 from yes_man_execution_mode import POLICY
 from yes_man_request import RequestContext, RequestCancelled
@@ -27,8 +26,8 @@ def _invoke_policy_model(selected_policy, role, request, context):
     late results are discarded, not presented as interrupted network operations.
     Worker-only execution and the existing 90-second socket timeout are retained.
 
-    This internal API does not enable user-facing Policy execution, orchestrate
-    roles, execute advertised tools, retry, switch modes or persist selection.
+    This boundary does not authorize or execute advertised tools, retry, switch
+    modes or persist selection.
     """
     def failure():
         return {'status':'error','text':'','tool_calls':[],
