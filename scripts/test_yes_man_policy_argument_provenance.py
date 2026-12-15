@@ -130,8 +130,8 @@ class PolicyArgumentProvenanceTests(unittest.TestCase):
             'dependencies':[dependency],
             'dependency_check':{'status':'validated','reason':'returned_values_validated','proof':proof}}
         snapshot={'request_id':self.REQUEST_ID,'operation_ledger':{'records':[operation]}}
-        checker=patch('yes_man_policy_dependencies.checked_dependency_receipt',return_value=verified)
-        checker.start(); self.addCleanup(checker.stop)
+        checker_patch=patch('yes_man_policy_dependencies.checked_dependency_receipt',return_value=verified)
+        checker=checker_patch.start(); self.addCleanup(checker_patch.stop)
         return snapshot,operation_id,checker
 
     def test_existing_verified_mcp_evidence_receipt_is_reused(self):
