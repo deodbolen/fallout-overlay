@@ -69,6 +69,64 @@ class ExecutionRoutingTests(unittest.TestCase):
         dispatch.assert_not_called()
         load.assert_not_called()
 
+    def test_read_only_policy_passes_ui_status_and_validated_projection(self):
+        context=RequestContext('policy')
+        messages=[{'role':'user','content':'What tools are listed?'}]
+        selected={'policy_id':'policy-test','policy_revision':1,'selection_revision':1,'revision':{}}
+        ui_status={'status':'in_progress','total':2,'completed':1,'failed':0}
+        projection={'status':'incomplete','tools':[],'omitted_tool_count':0}
+        with patch('yes_man_policy_conversation.classify_read_only_policy',
+                   return_value={'path':'reasoning','requires_tools':False}), \
+                patch('yes_man_policy_conversation.policy_discovery_task',return_value=None), \
+                patch('yes_man_policy_operation.explicit_policy_sequence',return_value=None), \
+                patch('yes_man_policy_operation.explicit_policy_operation',return_value=None), \
+                patch('yes_man_policy_operation.natural_policy_operation',return_value=None), \
+                patch('yes_man_llm_policy_resolver.resolve_selected_roles',return_value=selected), \
+                patch('yes_man_policy_tool_registry.project_policy_capabilities_for_discovery',
+                      return_value=projection) as project, \
+                patch('yes_man_policy_conversation.orchestrate_read_only_policy',
+                      return_value={'status':'success','text':'Grounded answer'}) as orchestrate:
+            result=execution.policy_reply({},messages,context=context,policy_discovery_metadata={'cache':{}},
+                                          policy_discovery_status=ui_status)
+        self.assertEqual(result,'Grounded answer')
+        project.assert_called_once_with({'cache':{}},ui_status)
+        self.assertEqual(orchestrate.call_args.kwargs['capability_projection'],projection)
+        self.assertEqual(orchestrate.call_args.kwargs['ui_discovery_status'],ui_status)
+
+    def test_explicit_single_and_sequence_routes_skip_read_only_projection(self):
+        import yes_man_policy_tool_registry as registry
+        selected={'policy_id':'policy-test','policy_revision':1,'selection_revision':1,'revision':{}}
+        messages=[{'role':'user','content':'Execute the explicitly requested operation.'}]
+        status={'status':'complete','total':1,'completed':1,'failed':0}
+        for route in ('single','sequence'):
+            with self.subTest(route=route):
+                context=RequestContext('policy')
+                operation={'operation':'single'}
+                sequence={'operations':[operation]}
+                with patch('yes_man_policy_conversation.classify_read_only_policy',
+                           return_value={'path':'reasoning','requires_tools':False}), \
+                        patch('yes_man_policy_conversation.policy_discovery_task',return_value=None), \
+                        patch('yes_man_policy_operation.explicit_policy_sequence',
+                              return_value=sequence if route=='sequence' else None), \
+                        patch('yes_man_policy_operation.explicit_policy_operation',
+                              return_value=operation if route=='single' else None), \
+                        patch('yes_man_llm_policy_resolver.resolve_selected_roles',return_value=selected), \
+                        patch.object(registry,'project_policy_capabilities_for_discovery') as project, \
+                        patch('yes_man_policy_operation.run_single_policy_operation',
+                              return_value={'status':'success','text':'Single result'}) as single, \
+                        patch('yes_man_policy_operation.run_two_policy_operations',
+                              return_value={'status':'success','text':'Sequence result'}) as sequential:
+                    result=execution.policy_reply({},messages,context=context,
+                        policy_discovery_metadata={'trusted':'cache'},policy_discovery_status=status)
+                self.assertEqual(result,'Sequence result' if route=='sequence' else 'Single result')
+                project.assert_not_called()
+                if route=='single':
+                    single.assert_called_once()
+                    sequential.assert_not_called()
+                else:
+                    sequential.assert_called_once()
+                    single.assert_not_called()
+
     def test_policy_rejects_standard_tool_capabilities_without_execution(self):
         handler = Mock()
         with patch('yes_man.reply') as reply:

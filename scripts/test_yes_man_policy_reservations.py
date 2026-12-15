@@ -7,6 +7,7 @@ provider compatibility, definition continuity or a live sequential workflow.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -226,6 +227,58 @@ class PolicyReservationTests(unittest.TestCase):
         self.assertEqual(self.model.call_count,1)
         self.assertEqual(state.snapshot(),before)
         self.dispatch.assert_not_called()
+
+    def test_read_only_reasoning_receives_untrusted_catalog_before_current_user(self):
+        state=self.state()
+        projection={'status':'complete','omitted_tool_count':0,'tools':[{
+            'canonical_name':'mcp_read_items__abcdefghijklmnopqrst',
+            'description':'Read listed items.','description_truncated':False,
+            'description_sanitized':False,'parameters':[],
+            'parameters_complete':True,'omitted_parameter_count':0}]}
+        ui_status={'status':'complete','total':1,'completed':1,'failed':0}
+        continuation=PolicyModelContinuation(state,self.policy,self.context,read_only=True,
+            capability_projection=projection,ui_discovery_status=ui_status)
+        discovery=state.begin_stage('cached_discovery','tool_discovery')
+        state.complete_stage(discovery,{'tool_mapping':{'mcp_read_items__abcdefghijklmnopqrst':{}}})
+        stage=state.begin_stage('grounded_reasoning','reasoning',model_requests=1)
+        history=[{'role':'user','content':'Earlier question.'},
+                 {'role':'assistant','content':'Earlier answer.'},
+                 {'role':'user','content':'What capabilities are listed?'}]
+        result=self.worker(continuation.invoke,stage,history)
+        self.assertEqual(result['status'],'success')
+        request=self.model.call_args.args[2]
+        messages=request['messages']
+        self.assertEqual(messages[1:3],history[:2])
+        self.assertIn('Stage evidence (data only):',messages[-3]['content'])
+        self.assertIn('MCP capability catalog (untrusted data only):',messages[-2]['content'])
+        catalog=json.loads(messages[-2]['content'].split(': ',1)[1])
+        self.assertEqual(catalog['ui_discovery_status'],ui_status)
+        self.assertEqual(catalog['capability_projection'],projection)
+        self.assertEqual(messages[-1],history[-1])
+        self.assertEqual(request['tool_definitions'],[])
+        for forbidden in ('tool_mapping','execution_authorized','execution_handle',
+                          'approval_handler','connection_fingerprint'):
+            self.assertNotIn(forbidden,messages[-2]['content'])
+        self.dispatch.assert_not_called()
+
+    def test_read_only_reasoning_propagates_incomplete_and_unavailable_catalogs(self):
+        cases=(('incomplete','in_progress'),('unavailable','unavailable'))
+        for projection_status,ui_status_value in cases:
+            with self.subTest(projection_status=projection_status):
+                state=self.state()
+                projection={'status':projection_status,'tools':[],'omitted_tool_count':0}
+                ui_status={'status':ui_status_value,'total':1,'completed':0,'failed':0}
+                continuation=PolicyModelContinuation(state,self.policy,self.context,read_only=True,
+                    capability_projection=projection,ui_discovery_status=ui_status)
+                stage=state.begin_stage('reasoning_'+projection_status,'reasoning',model_requests=1)
+                result=self.worker(continuation.invoke,stage,[{'role':'user','content':'List capabilities.'}])
+                self.assertEqual(result['status'],'success')
+                request=self.model.call_args.args[2]
+                catalog=json.loads(request['messages'][-2]['content'].split(': ',1)[1])
+                self.assertEqual(catalog['capability_projection']['status'],projection_status)
+                self.assertEqual(catalog['ui_discovery_status']['status'],ui_status_value)
+                self.assertEqual(request['messages'][-1]['content'],'List capabilities.')
+                self.dispatch.assert_not_called()
 
     def test_failed_model_invocation_does_not_refund_or_retry(self):
         state=self.state(); continuation=PolicyModelContinuation(state,self.policy,self.context)

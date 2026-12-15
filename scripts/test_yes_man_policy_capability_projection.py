@@ -70,6 +70,46 @@ class PolicyCapabilityProjectionTests(unittest.TestCase):
         empty=self.project(empty_snapshot,document=empty_document)
         self.assertEqual(empty,{'status':'complete','tools':[],'omitted_tool_count':0})
 
+    def test_live_projection_wrapper_accepts_dailyroll_display_name_overlap(self):
+        tool=self.tool('dailyroll_list_profiles','List user profiles.')
+        server,document=self.server_and_document([tool])
+        server['name']='DailyRoll'
+        discovery_cache=self.discovery(server,[tool])
+        status={'status':'complete','total':1,'completed':1,'failed':0}
+        with patch.object(mcp_servers,'load',return_value=document):
+            projected=registry.project_policy_capabilities_for_discovery(discovery_cache,status)
+        self.assertEqual(projected['status'],'complete')
+        self.assertEqual(len(projected['tools']),1)
+        self.assertEqual(projected['tools'][0]['canonical_name'],
+                         'mcp_dailyroll_list_profiles__'+
+                         projected['tools'][0]['canonical_name'].rsplit('__',1)[-1])
+
+    def test_live_projection_wrapper_rejects_sensitive_canonical_identity(self):
+        self.token='credentialsecret'
+        tool=self.tool(self.token,'Read a private record.')
+        server,document=self.server_and_document([tool])
+        discovery_cache=self.discovery(server,[tool])
+        status={'status':'complete','total':1,'completed':1,'failed':0}
+        with patch.object(mcp_servers,'load',return_value=document):
+            projected=registry.project_policy_capabilities_for_discovery(discovery_cache,status)
+        self.assertEqual(projected,
+                         {'status':'unavailable','tools':[],'omitted_tool_count':0})
+
+    def test_live_projection_wrapper_preserves_incomplete_and_unavailable_status(self):
+        tool=self.tool()
+        server,document=self.server_and_document([tool])
+        discovery_cache=self.discovery(server,[tool])
+        incomplete_status={'status':'in_progress','total':1,'completed':0,'failed':0}
+        with patch.object(mcp_servers,'load',return_value=document):
+            incomplete=registry.project_policy_capabilities_for_discovery(
+                discovery_cache,incomplete_status)
+            unavailable=registry.project_policy_capabilities_for_discovery(
+                {},{'status':'unavailable'})
+        self.assertEqual(incomplete['status'],'incomplete')
+        self.assertEqual(len(incomplete['tools']),1)
+        self.assertEqual(unavailable,
+                         {'status':'unavailable','tools':[],'omitted_tool_count':0})
+
     def test_incomplete_and_unavailable_discovery_never_claim_complete(self):
         _,document,snapshot=self.build([self.tool()])
         incomplete=self.project(snapshot,status='incomplete',document=document)
