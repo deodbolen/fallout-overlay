@@ -100,14 +100,16 @@ def build_policy_tool_registry(discovery_by_server):
         raise ValueError('Policy MCP metadata is unavailable, invalid, or changed.') from None
 
 
-def _connection_redactions(server,local_tokens=()):
-    """Collect configured connection strings locally; never return this set."""
+def _connection_redactions(server,local_tokens=(),*,include_display_name=True):
+    """Collect local text redactions, optionally excluding the public server label."""
     values={}
     def add(value,case_insensitive=False):
         if type(value) is str and value:
             values[value]=values.get(value,False) or case_insensitive
-    for key in ('id','name','transport','url','bearer_token','command','cwd'):
-        add(server.get(key),key=='name')
+    for key in ('id','transport','url','bearer_token','command','cwd'):
+        add(server.get(key))
+    if include_display_name:
+        add(server.get('name'),True)
     for value in server.get('args',[]): add(value)
     for key,value in server.get('env',{}).items():
         add(key); add(value)
@@ -245,8 +247,10 @@ def project_policy_capabilities(registry_snapshot, *, discovery_status='complete
             server=servers.get(tool.get('server_id'))
             if server is None: raise ValueError
             redactions=_connection_redactions(server,(snapshot['configuration_token'],))
+            identity_sensitive_values=_connection_redactions(
+                server,(snapshot['configuration_token'],),include_display_name=False)
             canonical=tool['canonical_name']
-            if _contains_connection_value(canonical,redactions): raise ValueError
+            if _contains_connection_value(canonical,identity_sensitive_values): raise ValueError
             description,description_sanitized=_safe_description(tool['description'],redactions)
             parameters,omitted_parameters,summary_complete=_parameter_summary(tool['inputSchema'],redactions)
             item={'canonical_name':tool['canonical_name'],
