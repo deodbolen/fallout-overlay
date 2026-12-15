@@ -255,6 +255,7 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
                     inherited['proposal']!={'outcome':'conversation'}): raise ValueError
             routing_stage_id=inherited['routing_stage_id']
             snapshot=state.snapshot()
+        if routing_stage_id is not None:
             classified={'request_id':snapshot['request_id'],'stage_id':routing_stage_id,
                         'decision':'routing_conversation'}
         else:
