@@ -40,7 +40,7 @@ class PolicyRoutingProposalTests(unittest.TestCase):
         return routing.parse_routing_proposal(json.dumps(value),catalog)
 
     def assert_invalid(self,value,catalog=None):
-        with self.assertRaisesRegex(ValueError,'^Routing proposal is invalid, unavailable, or out of bounds\.$'):
+        with self.assertRaisesRegex(ValueError,r'^Routing proposal is invalid, unavailable, or out of bounds\.$'):
             self.parse(value,catalog)
 
     def test_conversation_and_clarification_outcomes(self):
@@ -60,7 +60,7 @@ class PolicyRoutingProposalTests(unittest.TestCase):
         dependency=self.dependency()
         pair={'outcome':'action_proposal','operations':[
             self.operation(self.NAME_A,'List profiles.'),
-            self.operation(self.NAME_B,'List series for the preceding profile.',[dependency])]
+            self.operation(self.NAME_B,'List series for the preceding profile.',[dependency])]}
         normalized=self.parse(pair,catalog)
         self.assertEqual(normalized,pair)
         self.assertEqual(normalized['operations'][1]['dependencies'][0],dependency)
@@ -142,7 +142,7 @@ class PolicyRoutingProposalTests(unittest.TestCase):
         value={'outcome':'action_proposal','operations':[
             self.operation(self.NAME_A),
             self.operation(self.NAME_B,'Depends on the first.',[self.dependency()]),
-            self.operation(self.NAME_A,'Third operation.',[self.dependency()])]
+            self.operation(self.NAME_A,'Third operation.',[self.dependency()])]}
         self.assert_invalid(value,catalog)
 
     def test_dependency_count_and_pointer_limits(self):
