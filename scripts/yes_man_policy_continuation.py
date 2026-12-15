@@ -90,6 +90,10 @@ def _evidence(snapshot):
             mapping=output.get('tool_mapping')
             if type(mapping) is not dict: raise ValueError
             item['advertisement_eligible_tools']=list(mapping)
+        elif stage['role']=='routing':
+            proposal=output.get('proposal')
+            if proposal!={'outcome':'conversation'}: raise ValueError
+            item['routing_outcome']='conversation'
         else:
             item['text']=_text(output['text'],16384)
         result.append(item)
@@ -168,6 +172,7 @@ class PolicyModelContinuation:
         self._state=state; self._policy=policy; self._context=context
         self._read_only=read_only
         self._low_risk_personality=low_risk_personality
+        self._routing_worker=None
 
     def reserve(self, classified_outcome):
         self._context.raise_if_cancelled()
@@ -224,6 +229,7 @@ class PolicyModelContinuation:
             proposal=parse_routing_proposal(result['text'],self._capability_projection)
             context.raise_if_cancelled()
             self._state.complete_stage(stage_id,{'proposal':proposal})
+            self._routing_worker=threading.get_ident()
             return {'status':'success','role':'routing','proposal':proposal,
                     'stage_id':stage_id,'request_id':snapshot['request_id']}
         except RequestCancelled:
@@ -235,6 +241,38 @@ class PolicyModelContinuation:
             except ValueError: pass
             return {'status':'error','reason':'routing_invocation_or_proposal_rejected',
                     'error':'Policy Routing is invalid, unavailable, or failed. No retry was attempted.'}
+
+    def create_handoff(self, stage_id, conversation):
+        """Create a one-use handoff after a validated Routing proposal.
+
+        The handoff retains this exact state, request context, policy revision,
+        capability projection and discovery status. It transfers no execution
+        permission and does not connect Routing to any live request path.
+        """
+        self._context.raise_if_cancelled()
+        if (threading.get_ident()!=self._routing_worker or not self._read_only or
+                self._capability_projection is None):
+            raise ValueError('The original read-only Routing worker and snapshot are required for handoff.')
+        snapshot=self._state.snapshot()
+        if snapshot['status']!='pending' or not snapshot['stages']:
+            raise ValueError('A pending completed Routing stage is required for handoff.')
+        stage=snapshot['stages'][-1]
+        proposal=stage.get('output',{}).get('proposal')
+        if (stage['id']!=stage_id or stage['role']!='routing' or stage['status']!='completed' or
+                type(proposal) is not dict):
+            raise ValueError('Only a completed validated Routing proposal can be handed off.')
+        from yes_man_policy_handoff import PolicyRequestHandoff
+        return PolicyRequestHandoff(state=self._state,context=self._context,policy=self._policy,
+            capability_projection=self._capability_projection,
+            ui_discovery_status=self._ui_discovery_status,routing_stage_id=stage_id,
+            proposal=proposal,conversation=conversation)
+
+    def create_read_only_handoff(self, stage_id, conversation):
+        """Create a handoff limited to Routing's conversational outcome."""
+        handoff=self.create_handoff(stage_id,conversation)
+        if handoff._proposal.get('outcome')!='conversation':
+            raise ValueError('Only a conversation proposal can enter read-only Policy orchestration.')
+        return handoff
 
     def invoke(self, stage_id, conversation):
         context=self._context

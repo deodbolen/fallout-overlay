@@ -61,8 +61,19 @@ def plan_next_stage(snapshot, outcome):
                     snapshot.get('execution_target') is not None or
                     type(snapshot['remaining']['mcp_calls']) is not int or snapshot['remaining']['mcp_calls']!=1 or
                     snapshot['remaining']['discovery_requests']!=1): raise ValueError
+        if decision=='routing_conversation':
+            if (previous!='routing' or operation_id is not None or 'mcp_calls' in outcome or
+                    snapshot.get('execution_target') is not None or
+                    snapshot.get('single_operation_discovery') is True or
+                    snapshot.get('operation_ledger',{}).get('records') or
+                    snapshot.get('continuation_contract') is not None or
+                    last.get('output')!={'proposal':{'outcome':'conversation'}} or
+                    last.get('model_invocation_claimed') is not True or
+                    last.get('costs')!={'model_requests':1,'discovery_requests':0,'mcp_calls':0}):
+                raise ValueError
         transitions={None:{'routing':'routing','simple_chat':'personality','reason':'reasoning',
                            'explicit_operation':'tool_discovery','natural_operation':'tool_discovery'},
+                     'routing':{'routing_conversation':'reasoning'},
                      'reasoning':{'answer':'personality','need_tools':'tool_discovery','need_reasoning':'reasoning'},
                      'tool_discovery':{'tools_selected':'tool_execution','propose_tool':'tool_execution',
                                        'no_tools':'personality','need_reasoning':'reasoning'},

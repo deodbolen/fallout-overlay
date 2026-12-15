@@ -71,7 +71,8 @@ def policy_discovery_task(conversation):
 @trace_conversation
 def orchestrate_read_only_policy(conversation, selected_policy, context, *, path, requires_tools,
                                   advisory_discovery_task=None, discovery_metadata=None, approval_handler=None,
-                                  capability_projection=None, ui_discovery_status=None):
+                                  capability_projection=None, ui_discovery_status=None,
+                                  routing_handoff=None):
     """Run a trusted simple_chat or reasoning path in the caller's worker.
 
     path is exactly 'simple_chat' or 'reasoning'; both now produce a completed
@@ -89,7 +90,9 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
     zero MCP calls. Explicit advisory discovery has three discovery requests
     available and performs one budgeted metadata selection; normal chat keeps
     zero discovery budget and its original sequence. Each path is fixed,
-    never a retry/continuation loop or model-selected workflow.
+    never a retry/continuation loop or model-selected workflow. An optional
+    one-use Routing handoff is accepted only for a validated conversation
+    proposal, and continues on the exact existing request state and worker.
 
     Return {status: success, text, request_id}, {status: error, error,
     request_id?}, or {status: cancelled, request_id?}. No intermediate model
@@ -151,14 +154,32 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         if current['policy_id']!=policy['policy_id']: raise ValueError
         del current  # Never copy resolved credentials into request state.
         context.raise_if_cancelled()
-        state=PolicyRequestState(policy['policy_id'],context,model_requests=MODEL_REQUEST_BUDGET,
-                                 discovery_requests=3 if advisory_discovery_task is not None else 0,mcp_calls=0)
+        routing_stage_id=None
+        if routing_handoff is None:
+            state=PolicyRequestState(policy['policy_id'],context,model_requests=MODEL_REQUEST_BUDGET,
+                                     discovery_requests=3 if advisory_discovery_task is not None else 0,mcp_calls=0)
+            projection=capability_projection
+            discovery_status=ui_discovery_status or {'status':'unavailable'}
+        else:
+            from yes_man_policy_handoff import PolicyRequestHandoff
+            if (not isinstance(routing_handoff,PolicyRequestHandoff) or
+                    advisory_discovery_task is not None or capability_projection is not None or
+                    ui_discovery_status is not None):
+                raise ValueError
+            inherited=routing_handoff.consume_for_read_only(conversation=history,
+                selected_policy=policy,context=context)
+            state=inherited['state']
+            if (inherited['context'] is not context or inherited['policy']!=policy or
+                    inherited['request_id']!=state.snapshot()['request_id']): raise ValueError
+            projection=inherited['capability_projection']
+            discovery_status=inherited['ui_discovery_status']
+            routing_stage_id=inherited['routing_stage_id']
         continuation=PolicyModelContinuation(state,policy,context,read_only=True,
-            low_risk_personality=path=='simple_chat',capability_projection=capability_projection,
-            ui_discovery_status=ui_discovery_status or {'status':'unavailable'})
+            low_risk_personality=path=='simple_chat',capability_projection=projection,
+            ui_discovery_status=discovery_status)
         snapshot=state.snapshot()
-        classified={'request_id':snapshot['request_id'],'stage_id':None,
-                    'decision':'reason'}
+        classified={'request_id':snapshot['request_id'],'stage_id':routing_stage_id,
+                    'decision':'routing_conversation' if routing_stage_id is not None else 'reason'}
         plan=continuation.reserve(classified)
         phase='initial_reasoning'
         result=continuation.invoke(plan['stage_id'],history)
