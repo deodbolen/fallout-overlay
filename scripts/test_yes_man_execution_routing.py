@@ -92,6 +92,7 @@ class ExecutionRoutingTests(unittest.TestCase):
         project.assert_called_once_with({'cache':{}},ui_status)
         self.assertEqual(orchestrate.call_args.kwargs['capability_projection'],projection)
         self.assertEqual(orchestrate.call_args.kwargs['ui_discovery_status'],ui_status)
+        self.assertIs(orchestrate.call_args.kwargs['routing_enabled'],True)
 
     def test_explicit_single_and_sequence_routes_skip_read_only_projection(self):
         import yes_man_policy_tool_registry as registry
@@ -115,7 +116,8 @@ class ExecutionRoutingTests(unittest.TestCase):
                         patch('yes_man_policy_operation.run_single_policy_operation',
                               return_value={'status':'success','text':'Single result'}) as single, \
                         patch('yes_man_policy_operation.run_two_policy_operations',
-                              return_value={'status':'success','text':'Sequence result'}) as sequential:
+                              return_value={'status':'success','text':'Sequence result'}) as sequential, \
+                        patch('yes_man_policy_continuation._invoke_policy_model') as routing_model:
                     result=execution.policy_reply({},messages,context=context,
                         policy_discovery_metadata={'trusted':'cache'},policy_discovery_status=status)
                 self.assertEqual(result,'Sequence result' if route=='sequence' else 'Single result')
@@ -126,6 +128,7 @@ class ExecutionRoutingTests(unittest.TestCase):
                 else:
                     sequential.assert_called_once()
                     single.assert_not_called()
+                routing_model.assert_not_called()
 
     def test_policy_rejects_standard_tool_capabilities_without_execution(self):
         handler = Mock()
