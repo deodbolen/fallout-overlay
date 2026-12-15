@@ -4,6 +4,7 @@ These tests use synthetic request/tool/evidence records. No provider, MCP
 transport, authorization coordinator, or application UI is invoked.
 """
 from copy import deepcopy
+import hashlib
 import json
 import unittest
 from unittest.mock import patch
@@ -78,6 +79,109 @@ class PolicyArgumentProvenanceTests(unittest.TestCase):
         result=self.validate(original_user_message='Create a record called Policy Test.',user_bindings=[])
         self.assertEqual(result['status'],'clarification_needed')
         self.assertEqual(result['reason'],'argument_values_unproven')
+
+    def test_natural_language_span_uses_zero_based_character_offsets_and_exclusive_end(self):
+        value='Café 🧪'
+        message='🧪 Please use '+value+' as the record name.'
+        start=message.index(value); end=start+len(value)
+        result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':value},span_bindings=[{
+                'argument_pointer':'/name','start':start,'end':end}])
+        self.assertEqual(result['status'],'validated')
+        span=next(binding for binding in result['proof']['bindings']
+                  if binding['source']=='user_span')
+        self.assertEqual((span['start'],span['end']),(start,end))
+        self.assertEqual(message[start:end],value)
+        self.assertGreater(message.encode('utf-8').find(value.encode('utf-8')),start)
+        self.assertEqual(span['user_message_sha256'],hashlib.sha256(message.encode('utf-8')).hexdigest())
+        self.assertEqual(span['source_sha256'],hashlib.sha256(value.encode('utf-8')).hexdigest())
+        self.assertEqual(span['value_sha256'],_digest(value))
+        self.assertEqual(result['proof']['request_id'],self.REQUEST_ID)
+        self.assertFalse(result['execution_authorized'])
+        source_binding={'argument_pointer':'/name','start':start,'end':end}
+        independent=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':value},span_bindings=[source_binding])
+        source_binding['start']=0
+        self.assertEqual(independent['proof']['bindings'][0]['start'],start)
+
+    def test_fabricated_and_out_of_bounds_spans_reject(self):
+        message='Create a record named Policy Test.'
+        result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':'Invented'},span_bindings=[{
+                'argument_pointer':'/name','start':message.index('Policy Test'),
+                'end':message.index('Policy Test')+len('Policy Test')}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'span_provenance_value_mismatch')
+        for start,end in ((-1,2),(0,len(message)+1),(4,4),(True,5)):
+            result=self.validate(original_user_message=message,user_bindings=[],
+                candidate_arguments={'name':'Create'},span_bindings=[{
+                    'argument_pointer':'/name','start':start,'end':end}])
+            self.assertEqual(result['status'],'invalid')
+            self.assertEqual(result['reason'],'span_provenance_bounds_invalid')
+
+    def test_partial_token_and_repeated_value_spans_are_ambiguous(self):
+        partial='Use PolicyTest as the record name.'
+        result=self.validate(original_user_message=partial,user_bindings=[],
+            candidate_arguments={'name':'Policy'},span_bindings=[{
+                'argument_pointer':'/name','start':partial.index('Policy'),
+                'end':partial.index('Policy')+len('Policy')}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'span_provenance_ambiguous')
+        repeated='Use Policy Test, then label it Policy Test.'
+        result=self.validate(original_user_message=repeated,user_bindings=[],
+            candidate_arguments={'name':'Policy Test'},span_bindings=[{
+                'argument_pointer':'/name','start':repeated.index('Policy Test'),
+                'end':repeated.index('Policy Test')+len('Policy Test')}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'span_provenance_ambiguous')
+
+    def test_span_source_and_destination_overlaps_reject(self):
+        message='!foo!bar?'
+        schema=deepcopy(self.definition)
+        schema['function']['parameters']['properties']['optional']={'type':'string'}
+        arguments={'name':'!foo!','optional':'!bar?'}
+        result=self.validate(definition=schema,expected_definition_sha256=_digest(schema),
+            original_user_message=message,user_bindings=[],candidate_arguments=arguments,
+            span_bindings=[{'argument_pointer':'/name','start':0,'end':5},
+                           {'argument_pointer':'/optional','start':4,'end':len(message)}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'span_provenance_overlap')
+
+        message='{"name":"Policy Test"}'
+        start=message.index('Policy Test'); end=start+len('Policy Test')
+        result=self.validate(original_user_message=message,
+            candidate_arguments={'name':'Policy Test'},
+            user_bindings=[{'argument_pointer':'/name','source_pointer':'/name'}],
+            span_bindings=[{'argument_pointer':'/name','start':start,'end':end}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'provenance_bindings_overlap')
+
+    def test_span_type_mismatch_and_missing_provenance(self):
+        message='Use Policy Test with count true.'
+        name_start=message.index('Policy Test'); name_end=name_start+len('Policy Test')
+        count_start=message.index('true'); count_end=count_start+len('true')
+        result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':'Policy Test','count':1},span_bindings=[{
+                'argument_pointer':'/name','start':name_start,'end':name_end},
+                {'argument_pointer':'/count','start':count_start,'end':count_end}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'span_provenance_value_mismatch')
+        result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':'Policy Test','count':1},span_bindings=[{
+                'argument_pointer':'/name','start':name_start,'end':name_end}])
+        self.assertEqual(result['status'],'clarification_needed')
+        self.assertEqual(result['missing_argument_pointers'],['/count'])
+
+    def test_span_boolean_integer_and_string_types_are_exact(self):
+        message='Use name Policy Test and count true.'
+        name_start=message.index('Policy Test'); name_end=name_start+len('Policy Test')
+        start=message.index('true'); end=start+len('true')
+        result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':'Policy Test','count':1},span_bindings=[{
+                'argument_pointer':'/name','start':name_start,'end':name_end},
+                {'argument_pointer':'/count','start':start,'end':end}])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'span_provenance_value_mismatch')
 
     def test_fabricated_value_and_source_mismatch_reject(self):
         result=self.validate(candidate_arguments={'name':'Invented','settings':self.arguments['settings']})
@@ -240,6 +344,13 @@ class PolicyArgumentProvenanceTests(unittest.TestCase):
         self.assertEqual(set(invalid),{'status','reason'})
         self.assertNotIn('private-value',json.dumps(invalid))
         self.assertNotIn('Synthetic test tool.',json.dumps(invalid))
+        message='Set name Policy Test.'
+        start=message.index('Policy Test'); end=start+len('Policy Test')
+        span_binding={'argument_pointer':'/name','start':start,'end':end}
+        span_result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':'Policy Test'},span_bindings=[span_binding])
+        span_binding['start']=0
+        self.assertEqual(span_result['proof']['bindings'][0]['start'],start)
 
     def test_user_input_binding_pointer_and_binding_count_limits(self):
         long_name='x'*513
@@ -261,6 +372,11 @@ class PolicyArgumentProvenanceTests(unittest.TestCase):
         result=self.validate(definition=schema,expected_definition_sha256=_digest(schema),
             candidate_arguments=args,original_user_message=json.dumps({'name':'Policy Test',**many}),
             user_bindings=[{'argument_pointer':'/'+str(i),'source_pointer':'/'+str(i)} for i in many])
+        self.assertEqual(result['status'],'invalid')
+        self.assertEqual(result['reason'],'provenance_limit_exceeded')
+        result=self.validate(user_bindings=[],span_bindings=[
+            {'argument_pointer':'/name','start':0,'end':1}
+            for _ in range(MAX_PROVENANCE_BINDINGS+1)])
         self.assertEqual(result['status'],'invalid')
         self.assertEqual(result['reason'],'provenance_limit_exceeded')
         result=self.validate(original_user_message='x'*(MAX_USER_INPUT_BYTES+1))
@@ -291,6 +407,13 @@ class PolicyArgumentProvenanceTests(unittest.TestCase):
                    side_effect=AssertionError('Provenance validation must not authorize.')) as permission:
             result=self.validate()
         self.assertEqual(result['status'],'validated')
+        message='Use Policy Test as the name.'
+        start=message.index('Policy Test'); end=start+len('Policy Test')
+        span_result=self.validate(original_user_message=message,user_bindings=[],
+            candidate_arguments={'name':'Policy Test'},span_bindings=[{
+                'argument_pointer':'/name','start':start,'end':end}])
+        self.assertEqual(span_result['status'],'validated')
+        self.assertFalse(span_result['execution_authorized'])
         dispatch.assert_not_called()
         permission.assert_not_called()
 
