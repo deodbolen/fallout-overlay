@@ -26,7 +26,7 @@ class PolicyRoutingStageTests(TestCase):
                                   {'role':'user','content':'List available items.'}],
                       'tool_definitions':[]}
         self.model=patch('yes_man_policy_continuation._invoke_policy_model',
-                         return_value=self.success('conversation'))
+                         return_value=self.success('{"outcome":"conversation"}'))
         self.invoke=self.model.start()
         self.addCleanup(self.model.stop)
         self.dispatch=patch('yes_man_mcp_runtime.coordinate_tool_invocation',
@@ -142,7 +142,7 @@ class PolicyRoutingStageTests(TestCase):
         before=state.snapshot()['remaining'].copy()
         def cancel_after_send(*_args):
             self.context.cancel()
-            return self.success('conversation')
+            return self.success('{"outcome":"conversation"}')
         self.invoke.side_effect=cancel_after_send
         with self.assertRaises(RequestCancelled):
             self.worker(continuation.invoke_routing,plan['stage_id'],self.request)
