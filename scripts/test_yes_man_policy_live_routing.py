@@ -39,7 +39,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
 
     def resolved(self, *, structured_output=None, default_structured_output=None,
                  routing_protocol='OpenAI compatible'):
-        return {'policy_id':self.selected['policy_id'],'roles':{
+        return {**self.selected,'roles':{
             'routing':{'connection':{'protocol':routing_protocol,'structured_output':structured_output}},
             'default':{'connection':{'protocol':'OpenAI compatible',
                                      'structured_output':default_structured_output}},

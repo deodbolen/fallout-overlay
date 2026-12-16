@@ -36,7 +36,8 @@ class StructuredOutputTransportTests(unittest.TestCase):
 
     def test_controller_and_invocation_propagate_application_option_once(self):
         selected=dict(self.POLICY)
-        resolved={'policy_id':selected['policy_id'],'roles':{'routing':self.RESOLVED}}
+        routing=dict(self.RESOLVED,connection=dict(self.CONNECTION,structured_output='json_object'))
+        resolved={'policy_id':selected['policy_id'],'roles':{'routing':routing}}
         context=RequestContext('policy')
         response={'role':'assistant','content':'{"ok":true}'}
         with patch.object(controller,'resolve_selected_roles',return_value=resolved) as resolve, \
@@ -90,7 +91,8 @@ class StructuredOutputTransportTests(unittest.TestCase):
 
     def test_provider_rejection_does_not_retry_or_fall_back(self):
         selected=dict(self.POLICY)
-        resolved={'policy_id':selected['policy_id'],'roles':{'routing':self.RESOLVED}}
+        routing=dict(self.RESOLVED,connection=dict(self.CONNECTION,structured_output='json_object'))
+        resolved={'policy_id':selected['policy_id'],'roles':{'routing':routing}}
         with patch.object(controller,'resolve_selected_roles',return_value=resolved) as resolve, \
              patch.object(yes_man,'_completion',side_effect=RuntimeError('private provider response')) as completion:
             result=self.worker(controller.invoke_policy_role,selected,'routing',
