@@ -10,6 +10,13 @@ class NamedToolChoiceError(ValueError):
         super().__init__('Named structured tool choice is invalid, unsupported, or rejected. No retry was attempted.')
 
 
+class StructuredOutputError(ValueError):
+    """Fixed structured-output compatibility category; no provider text retained."""
+    def __init__(self, reason):
+        self.reason=reason if reason in {'structured_output_unsupported'} else 'structured_output_unsupported'
+        super().__init__('Structured JSON output is unsupported for this connection. No retry was attempted.')
+
+
 class ModelToolResponseError(ValueError):
     """Sanitized native function-response category, never provider body text."""
     def __init__(self, reason):

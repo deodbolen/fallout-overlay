@@ -73,9 +73,12 @@ def validate_history_output(output, calls):
     json.dumps(output, allow_nan=False)
 
 
-def request_payload(config, messages, definitions):
+def request_payload(config, messages, definitions, *, structured_output=None):
     """Translate independently owned internal chat history to Responses input."""
     try:
+        if structured_output is not None and (
+                type(structured_output) is not str or structured_output!='json_object'):
+            raise ValueError
         if not isinstance(messages, list) or not isinstance(definitions, list):
             raise ValueError
         inputs = []
@@ -134,6 +137,8 @@ def request_payload(config, messages, definitions):
                    'store': False, 'include': ['reasoning.encrypted_content']}
         if tools:
             payload['tools'] = tools
+        if structured_output=='json_object':
+            payload['text']={'format':{'type':'json_object'}}
         json.dumps(payload, allow_nan=False)
         return payload
     except Exception:

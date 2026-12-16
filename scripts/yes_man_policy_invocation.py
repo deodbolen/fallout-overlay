@@ -16,7 +16,9 @@ def _invoke_policy_model(selected_policy, role, request, context):
     Arguments follow invoke_policy_role: selected_policy is the trusted selected
     policy snapshot (policy_id, policy_revision, selection_revision, revision),
     role is default or a supported schema role, and request contains messages
-    and optional tool_definitions. The existing controller revalidates the
+    and optional tool_definitions, tool_choice, and structured_output. The
+    structured-output option is application-owned and allow-listed by the
+    adapter. The existing controller revalidates the
     snapshot and resolves connection settings; supplied connection data is never
     used as routing authority. No new context is created or rebound here.
 

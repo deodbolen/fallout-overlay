@@ -765,12 +765,19 @@ def compose_tool_definitions(tool_definitions, mcp_snapshot=None):
         raise ValueError('Inconsistent request-local tool definitions or MCP snapshot.') from None
 
 
-def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,tool_choice=None):
+def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,
+                        tool_choice=None,structured_output=None):
     """Build the production request without I/O; also used by opt-in probes."""
     config=validate(config)
     target=endpoint(config)
     ollama=config['protocol']=='Ollama'
     responses=config['api_protocol']=='responses'
+    if structured_output is not None and (
+            type(structured_output) is not str or structured_output!='json_object'):
+        raise ValueError('Invalid structured-output option.')
+    if structured_output is not None and ollama:
+        from yes_man_tools import StructuredOutputError
+        raise StructuredOutputError('structured_output_unsupported')
     outbound_messages=messages
     if not ollama:
         try:
@@ -833,7 +840,10 @@ def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_
         if ollama: raise NamedToolChoiceError('named_tool_choice_unsupported')
     if responses:
         from yes_man_responses import request_payload
-        payload=request_payload(config,outbound_messages,payload.get('tools',[]))
+        payload=request_payload(config,outbound_messages,payload.get('tools',[]),
+                                structured_output=structured_output)
+    elif structured_output=='json_object':
+        payload['response_format']={'type':'json_object'}
     if tool_choice is not None:
         # Native API envelopes differ; definitions and choice use the same
         # exact advertised identity in either OpenAI-compatible API format.
@@ -842,9 +852,11 @@ def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_
     return config,target,payload
 
 
-def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,tool_choice=None):
+def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,
+                tool_choice=None,structured_output=None):
     config,target,payload=_completion_request(config,messages,tools,tool_definitions,
-                                             mcp_snapshot=mcp_snapshot,tool_choice=tool_choice)
+                                             mcp_snapshot=mcp_snapshot,tool_choice=tool_choice,
+                                             structured_output=structured_output)
     ollama=config['protocol']=='Ollama'
     responses=config['api_protocol']=='responses'
     headers={'Content-Type':'application/json','Accept':'application/json'}

@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 
 from yes_man_request import RequestContext, RequestCancelled
-from yes_man_tools import NamedToolChoiceError, ModelToolResponseError
+from yes_man_tools import NamedToolChoiceError, ModelToolResponseError, StructuredOutputError
 
 
 def _json_snapshot(value):
@@ -26,8 +26,10 @@ def invoke_role_model(resolved_connection, request, context=None):
 
     resolved_connection is one roles entry from resolve_selected_roles(), with
     its internally validated `connection` settings. request is
-    {"messages": [...], "tool_definitions": [...], "tool_choice": exact_name}
-    (definitions/choice optional). Named choice must match one advertised tool.
+    {"messages": [...], "tool_definitions": [...], "tool_choice": exact_name,
+    "structured_output": "json_object"} (all but messages optional). Named
+    choice must match one advertised tool. Structured output accepts only the
+    application-owned `json_object` option; model output cannot configure it.
     Tools are advertised data only; this function never dispatches them.
 
     Return {status: 'success', text: str, tool_calls: list, message: dict} or
@@ -53,7 +55,8 @@ def invoke_role_model(resolved_connection, request, context=None):
         request_context.raise_if_cancelled()
         if type(resolved_connection) is not dict or type(resolved_connection.get('connection')) is not dict:
             raise ValueError
-        if type(request) is not dict or not {'messages'}<=request.keys() or set(request)-{'messages','tool_definitions','tool_choice'}:
+        if type(request) is not dict or not {'messages'}<=request.keys() or set(request)-{
+                'messages','tool_definitions','tool_choice','structured_output'}:
             raise ValueError
         snapshot=_json_snapshot(request)
         messages=snapshot['messages']
@@ -79,6 +82,11 @@ def invoke_role_model(resolved_connection, request, context=None):
             if type(choice) is not str or choice not in names:
                 raise NamedToolChoiceError('named_tool_choice_invalid')
             choice_options['tool_choice']=choice
+        if 'structured_output' in snapshot:
+            structured_output=snapshot['structured_output']
+            if type(structured_output) is not str or structured_output!='json_object':
+                raise ValueError
+            choice_options['structured_output']=structured_output
         import yes_man
         supplied=resolved_connection['connection']
         if any(key not in supplied or type(supplied[key]) is not (bool if key=='verify_tls' else str)
@@ -86,6 +94,8 @@ def invoke_role_model(resolved_connection, request, context=None):
             raise ValueError
         config=yes_man._connection_settings(deepcopy(resolved_connection['connection']))
         if config['protocol']=='Ollama' and config['api_protocol']=='responses': raise ValueError
+        if config['protocol']=='Ollama' and choice_options.get('structured_output') is not None:
+            raise StructuredOutputError('structured_output_unsupported')
         request_context.raise_if_cancelled()
         reason='model_request_failed'
         response=yes_man._completion(config,messages,tool_definitions=definitions,**choice_options)
@@ -109,6 +119,10 @@ def invoke_role_model(resolved_connection, request, context=None):
         return {'status':'success','text':text or '', 'tool_calls':deepcopy(calls),'message':message}
     except RequestCancelled:
         raise
+    except StructuredOutputError as error:
+        request_context.raise_if_cancelled()
+        return {'status':'error','text':'','tool_calls':[],'reason':error.reason,
+                'error':'Structured JSON output is unsupported for this connection. No retry was attempted.'}
     except ModelToolResponseError as error:
         request_context.raise_if_cancelled()
         return {'status':'error','text':'','tool_calls':[],'reason':error.reason,

@@ -15,8 +15,10 @@ def invoke_policy_role(selected_policy, role, request, context):
     revision from resolve_selected_roles(). Additional fields (including roles)
     are ignored; caller-provided connections never determine the destination.
     role is 'default' or an existing schema role. request uses the adapter's
-    {messages, tool_definitions?, tool_choice?} contract. Named choice is allowed
-    only for the Tool Execution role. context must be a RequestContext.
+    {messages, tool_definitions?, tool_choice?, structured_output?} contract.
+    Named choice is allowed only for Tool Execution. structured_output is an
+    application-owned enum passed unchanged to the provider adapter; no model
+    output can select or modify it. context must be a RequestContext.
 
     Revalidate all snapshot guards and the exact selected immutable policy ID
     before choosing its role. Explicit assignments override the policy default;
