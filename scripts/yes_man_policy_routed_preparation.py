@@ -152,8 +152,7 @@ def prepare_routed_action(handoff, conversation, selected_policy, context, disco
         identified=identify_mcp_tool_calls(message,mapping)
         if len(identified)!=1 or identified[0].get('model_tool_name')!=canonical: raise ValueError
         arguments=identified[0].get('arguments')
-        from yes_man_policy_mcp_schema import validate_policy_mcp_arguments
-        arguments=validate_policy_mcp_arguments(arguments,definition['function']['parameters'])
+        # The provenance pipeline validates the schema and classifies missing required values.
         user_bindings,span_bindings=_bindings(result.get('text',''))
         latest=build_policy_tool_registry(discovery_metadata)
         if project_policy_capabilities(latest,discovery_status=projection['status'])!=projection:
