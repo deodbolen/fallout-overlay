@@ -55,13 +55,16 @@ class IdentityBindingTests(unittest.TestCase):
         with self.assertRaises(ValueError): identity.verify_binding(identifier)
         self.bind(identifier)
         self.assertEqual(identity.verify_binding(identifier),
-                         {'id':identifier, 'record_id':record_id, 'display_name':'One'})
+                         {'id':identifier, 'record_id':record_id, 'display_name':'One',
+                          'structured_output':None})
         self.assertEqual(self.row(identifier)['state'], 'bound')
         self.assertEqual({key:self.document()['profiles']['One'][key] for key in yes_man.CONNECTION_FIELDS}, before_config)
         self.assertEqual(identity.available_ids(), [identifier])
         resolved=identity.resolve(identifier)
         self.assertEqual(resolved['record_id'],record_id)
         self.assertEqual(resolved['connection']['api_key'],before_config['api_key'])
+        self.assertIsNone(resolved['connection']['structured_output'])
+        self.assertIsNone(identity.catalog()['connections'][0]['structured_output'])
         self.assertNotIn('private-secret',json.dumps(identity.catalog()))
         raw = (self.directory/identity.FILENAME).read_text()
         for secret in ('private-secret', 'Original', 'same.example', 'api_key', 'url', 'model'):

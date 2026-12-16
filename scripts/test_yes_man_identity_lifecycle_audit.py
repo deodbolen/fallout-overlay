@@ -40,7 +40,7 @@ class IdentityLifecycleAuditTests(unittest.TestCase):
         before = self.path.read_bytes()
         nav = Mock()
         nav.message = ''
-        nav.menu.side_effect = [4, 9]  # Model field, then existing Save action.
+        nav.menu.side_effect = [5, 10]  # Model field, then existing Save action.
         nav.text.return_value = 'Edited model'
         yes_man_ui.configure(nav)
         profile = yes_man._profile_document()['profiles']['One']

@@ -211,10 +211,10 @@ class ProfileTransactionTests(unittest.TestCase):
 
     def test_editor_rejects_changed_profile_and_keeps_newer_values(self):
         nav = Mock(); nav.message = ''; nav.text.return_value = 'Stale editor value'
-        choices = iter((4,9,10))
+        choices = iter((5,10,11))
         def menu(*args, **kwargs):
             choice = next(choices)
-            if choice == 9:
+            if choice == 10:
                 yes_man.save_profile('Two', dict(self.config, model='Concurrent edit'), overwrite=True,
                                      expected=self.revision())
             return choice

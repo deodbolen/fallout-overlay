@@ -27,9 +27,11 @@ class ApiProtocolTests(unittest.TestCase):
         self.path.write_text(json.dumps(document))
         before = self.path.read_bytes()
         self.assertEqual(yes_man.settings()['api_protocol'], 'chat_completions')
+        self.assertIsNone(yes_man.settings()['structured_output'])
         self.assertEqual(self.path.read_bytes(), before)
         selected = yes_man.select_profile('Qwen')
         self.assertEqual(selected['api_protocol'], 'chat_completions')
+        self.assertIsNone(selected['structured_output'])
         self.assertEqual(json.loads(self.path.read_text())['profiles']['Qwen'], self.legacy)
         for key, value in self.legacy.items():
             self.assertEqual(selected[key], value)
@@ -56,7 +58,8 @@ class ApiProtocolTests(unittest.TestCase):
             selected = yes_man.select_profile('Lab')
             self.assertEqual(selected['api_protocol'], protocol)
             stored = json.loads(self.path.read_text())['profiles']['Lab']
-            self.assertEqual({key:stored[key] for key in yes_man.CONNECTION_FIELDS}, dict(self.legacy, api_protocol=protocol))
+            self.assertEqual({key:stored[key] for key in yes_man.CONNECTION_FIELDS},
+                             dict(self.legacy, api_protocol=protocol, structured_output=None))
             if record_id is None: record_id=stored['_llm_id']
             self.assertEqual(stored['_llm_id'],record_id)
             self.assertEqual(mcp_path.read_bytes(), sentinel)
@@ -75,7 +78,7 @@ class ApiProtocolTests(unittest.TestCase):
         nav = Mock()
         nav.message = ''
         nav.text.return_value = 'Responses profile'
-        nav.menu.side_effect = [2, 1, 8, 10]
+        nav.menu.side_effect = [2, 1, 9, 11]
         yes_man_ui.configure(nav)
         self.assertIn('API Protocol: Chat Completions', nav.menu.call_args_list[0].args[1])
         selector = nav.menu.call_args_list[1]
@@ -83,10 +86,10 @@ class ApiProtocolTests(unittest.TestCase):
         self.assertEqual(selector.args[1], ['Chat Completions', 'Responses API'])
         self.assertEqual(yes_man.settings()['api_protocol'], 'responses')
         nav.menu.reset_mock()
-        nav.menu.side_effect = [10]
+        nav.menu.side_effect = [11]
         yes_man_ui.configure(nav)
         self.assertIn('API Protocol: Responses API', nav.menu.call_args.args[1])
-        nav.menu.side_effect = [2, 0, 9]
+        nav.menu.side_effect = [2, 0, 10]
         yes_man_ui.configure(nav)
         self.assertEqual(yes_man.settings()['api_protocol'], 'chat_completions')
 
@@ -98,7 +101,7 @@ class ApiProtocolTests(unittest.TestCase):
         yes_man.select_profile('Qwen')
         nav = Mock()
         nav.message = ''
-        nav.menu.side_effect = [2, 1, 9]
+        nav.menu.side_effect = [2, 1, 10]
         yes_man_ui.configure(nav)
         options = nav.menu.call_args_list[0].args[1]
         self.assertEqual(options[-3:], ['Save as new profile', 'Save profile: Qwen', 'Cancel'])
@@ -114,9 +117,56 @@ class ApiProtocolTests(unittest.TestCase):
         before = self.path.read_bytes()
         nav = Mock()
         nav.message = ''
-        nav.menu.side_effect = [2, 1, 10]
+        nav.menu.side_effect = [2, 1, 11]
         yes_man_ui.configure(nav)
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_json_object_capability_round_trips_through_profile_storage(self):
+        yes_man.save_profile('Qwen', dict(self.legacy, structured_output='json_object'))
+        stored = json.loads(self.path.read_text())['profiles']['Qwen']
+        self.assertEqual(stored['structured_output'], 'json_object')
+        selected = yes_man.select_profile('Qwen')
+        self.assertEqual(selected['structured_output'], 'json_object')
+        self.assertEqual(yes_man.settings()['structured_output'], 'json_object')
+        self.assertEqual(yes_man.profile_editor_state()[0]['structured_output'], 'json_object')
+
+    def test_settings_ui_selects_and_persists_json_object_capability(self):
+        yes_man.save_profile('Qwen', self.legacy)
+        nav = Mock(); nav.message = ''
+        nav.menu.side_effect = [3, 1, 10]
+        yes_man_ui.configure(nav)
+        self.assertIn('Structured output: Unconfigured', nav.menu.call_args_list[0].args[1])
+        self.assertEqual(nav.menu.call_args_list[1].args[1], ['Unconfigured', 'JSON object mode', 'Cancel'])
+        self.assertEqual(yes_man.select_profile('Qwen')['structured_output'], 'json_object')
+        self.assertEqual(json.loads(self.path.read_text())['profiles']['Qwen']['structured_output'], 'json_object')
+        nav.menu.side_effect = [11]
+        yes_man_ui.configure(nav)
+        self.assertIn('Structured output: JSON object mode', nav.menu.call_args.args[1])
+
+    def test_unsupported_capability_and_native_ollama_are_rejected_without_write(self):
+        yes_man.save_profile('Qwen', self.legacy)
+        before = self.path.read_bytes()
+        for value in ('json_schema', 'JSON_OBJECT', True, 1, {}, []):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'structured-output capability'):
+                yes_man.save_profile('Bad', dict(self.legacy, structured_output=value))
+            self.assertEqual(self.path.read_bytes(), before)
+        with self.assertRaisesRegex(ValueError, 'unavailable for native Ollama'):
+            yes_man.save_profile('Bad', dict(self.legacy, protocol='Ollama', structured_output='json_object'))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_capability_change_advances_profile_revision_without_rebinding_identity(self):
+        yes_man.save_profile('Qwen', self.legacy)
+        record_id = json.loads(self.path.read_text())['profiles']['Qwen']['_llm_id']
+        editable = yes_man.select_profile('Qwen')
+        before_revision = yes_man.profile_snapshot()[1]
+        yes_man.save_profile('Qwen', dict(editable, structured_output='json_object'), overwrite=True,
+                             expected=before_revision)
+        saved, after_revision = yes_man.profile_snapshot()
+        self.assertNotEqual(after_revision, before_revision)
+        self.assertEqual(saved['profiles']['Qwen']['_llm_id'], record_id)
+        self.assertEqual(saved['profiles']['Qwen']['structured_output'], 'json_object')
+        with self.assertRaisesRegex(ValueError, 'changed; reload'):
+            yes_man.save_profile('Qwen', editable, overwrite=True, expected=before_revision)
 
 
 if __name__ == '__main__':

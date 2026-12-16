@@ -16,6 +16,7 @@ class StructuredOutputTransportTests(unittest.TestCase):
             'selection_revision':1,'revision':{}}
     MESSAGES=[{'role':'user','content':'Return a short JSON object.'}]
     CONNECTION={'protocol':'OpenAI compatible','api_protocol':'chat_completions',
+                'structured_output':None,
                 'url':'https://gateway.example/v1','model':'test-model',
                 'api_key':'private-test-key','verify_tls':True}
     RESOLVED={'id':'saved-llm-identity','record_id':'saved-record',
@@ -97,6 +98,16 @@ class StructuredOutputTransportTests(unittest.TestCase):
         self.assertEqual(result['status'],'error')
         self.assertEqual(result['reason'],'model_request_failed')
         resolve.assert_called_once()
+        completion.assert_called_once()
+
+    def test_model_response_cannot_change_saved_connection_capability(self):
+        resolved={**self.RESOLVED,'connection':dict(self.CONNECTION,structured_output='json_object')}
+        original=dict(resolved['connection'])
+        response={'role':'assistant','content':'{"structured_output":null,"protocol":"Ollama"}'}
+        with patch.object(yes_man,'_completion',return_value=response) as completion:
+            result=invocation.invoke_role_model(resolved,{'messages':self.MESSAGES},RequestContext('policy'))
+        self.assertEqual(result['status'],'success')
+        self.assertEqual(resolved['connection'],original)
         completion.assert_called_once()
 
     def test_native_tool_choice_and_response_normalization_remain_unchanged(self):

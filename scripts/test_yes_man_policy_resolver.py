@@ -46,7 +46,9 @@ class PolicyResolverTests(unittest.TestCase):
     def test_secret_free_catalog_and_correct_explicit_role(self):
         catalog = identities.catalog()
         self.assertEqual([row['id'] for row in catalog['connections']], sorted((self.first,self.second)))
-        for row in catalog['connections']: self.assertEqual(set(row), {'id','record_id','display_name'})
+        for row in catalog['connections']:
+            self.assertEqual(set(row), {'id','record_id','display_name','structured_output'})
+            self.assertIsNone(row['structured_output'])
         for forbidden in ('private-secret', 'api_key', 'url', 'Original', 'nonce'):
             self.assertNotIn(forbidden, json.dumps(catalog))
         original = deepcopy(self.policy)
@@ -57,6 +59,7 @@ class PolicyResolverTests(unittest.TestCase):
                 self.assertEqual(result['record_id'], self.identifier('Two'))
                 self.assertEqual(result['connection']['model'], 'Second')
                 self.assertEqual(result['connection']['api_key'], 'private-secret')
+                self.assertIsNone(result['connection']['structured_output'])
                 self.assertEqual(result['policy_id'], 'policy-1')
                 self.assertEqual(result['role'], role)
                 self.assertEqual(set(result['connection']), set(yes_man.CONNECTION_FIELDS))
@@ -81,6 +84,20 @@ class PolicyResolverTests(unittest.TestCase):
             catalog=identities.catalog()
         for secret in ('private-secret','second-secret'):
             self.assertNotIn(secret,json.dumps(catalog))
+
+    def test_capability_survives_verified_metadata_and_stales_old_connection_revision(self):
+        before=identities.catalog()
+        editable=yes_man.select_profile('Two')
+        yes_man.save_profile('Two',dict(editable,structured_output='json_object'),overwrite=True,
+                             expected=yes_man.profile_snapshot()[1])
+        current=identities.catalog()
+        metadata=next(row for row in current['connections'] if row['id']==self.second)
+        self.assertEqual(metadata['structured_output'],'json_object')
+        with self.assertRaisesRegex(ValueError,'changed; reload'):
+            resolver.resolve_role(self.policy,'reasoning',expected_revision=before['revision'])
+        resolved=resolver.resolve_role(self.policy,'reasoning',expected_revision=current['revision'])
+        self.assertEqual(resolved['connection']['structured_output'],'json_object')
+        self.assertEqual(resolved['id'],self.second)
 
     def test_invalid_explicit_assignments_never_use_default_or_standard(self):
         unknown = 'llm_'+'0'*32
