@@ -25,7 +25,7 @@ _CONTINUATION_REASONS=frozenset({
     'routing_cancelled'})
 
 
-def _routing_request(history, capability_projection, ui_discovery_status):
+def _routing_request(history, capability_projection, ui_discovery_status, structured_output=None):
     """Build a bounded Routing-only request from captured untrusted metadata."""
     from yes_man_policy_tool_registry import checked_policy_capability_projection
     projection=checked_policy_capability_projection(capability_projection)
@@ -66,6 +66,9 @@ def _routing_request(history, capability_projection, ui_discovery_status):
         context=candidate
     request={'messages':messages+context+[{'role':'user','content':catalog_text},current],
              'tool_definitions':[]}
+    if structured_output is not None:
+        if type(structured_output) is not str or structured_output!='json_object': raise ValueError
+        request['structured_output']=structured_output
     if any(len(message['content'])>16384 for message in request['messages']) or len(
             json.dumps(request,ensure_ascii=True,allow_nan=False))>32768:
         raise ValueError('The captured capability catalog and request exceed Routing limits.')
@@ -211,6 +214,15 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
                                        expected_policy_revision=policy['policy_revision'],
                                        expected_selection_revision=policy['selection_revision'])
         if current['policy_id']!=policy['policy_id']: raise ValueError
+        routing_structured_output=None
+        if routing_enabled:
+            routing=current['roles']['routing']['connection']
+            routing_structured_output=routing.get('structured_output')
+            if (routing_structured_output is not None and
+                    (type(routing_structured_output) is not str or routing_structured_output!='json_object')):
+                raise ValueError
+            if routing.get('protocol')=='Ollama' and routing_structured_output is not None:
+                raise ValueError
         del current  # Never copy resolved credentials into request state.
         context.raise_if_cancelled()
         routing_stage_id=None
@@ -239,7 +251,7 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         snapshot=state.snapshot()
         if routing_enabled:
             phase='routing'
-            request=_routing_request(history,projection,discovery_status)
+            request=_routing_request(history,projection,discovery_status,routing_structured_output)
             routing_plan=continuation.reserve({'request_id':snapshot['request_id'],'stage_id':None,
                                                'decision':'routing'})
             routed=continuation.invoke_routing(routing_plan['stage_id'],request)

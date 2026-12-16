@@ -59,6 +59,18 @@ def invoke_policy_role(selected_policy, role, request, context):
                                         expected_policy_revision=snapshot['policy_revision'],
                                         expected_selection_revision=snapshot['selection_revision'])
         if resolved['policy_id']!=snapshot['policy_id']: raise ValueError
+        if role=='routing':
+            routing=resolved['roles']['routing']['connection']
+            capability=routing.get('structured_output')
+            if (capability is not None and
+                    (type(capability) is not str or capability!='json_object')):
+                raise ValueError
+            if routing.get('protocol')=='Ollama' and capability is not None:
+                raise ValueError
+            supplied=request_snapshot.get('structured_output') if type(request_snapshot) is dict else None
+            if (capability=='json_object' and supplied!='json_object') or (
+                    capability is None and type(request_snapshot) is dict and 'structured_output' in request_snapshot):
+                raise ValueError
         context.raise_if_cancelled()
         outcome=invoke_role_model(resolved['roles'][role],request_snapshot,context)
         context.raise_if_cancelled()

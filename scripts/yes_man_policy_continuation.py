@@ -208,10 +208,15 @@ class PolicyModelContinuation:
                     stage['costs']!={'model_requests':1,'discovery_requests':0,'mcp_calls':0}):
                 rejection='routing_stale_request_state'
                 raise ValueError
-            if (type(request) is not dict or set(request)!={'messages','tool_definitions'} or
+            if (type(request) is not dict or set(request)-{'messages','tool_definitions','structured_output'} or
+                    not {'messages','tool_definitions'}<=request.keys() or
                     request['tool_definitions']!=[] or type(request['messages']) is not list or
                     not request['messages'] or len(request['messages'])>32 or
                     self._capability_projection is None): raise ValueError
+            structured_output=request.get('structured_output')
+            if structured_output is not None and (type(structured_output) is not str or
+                                                   structured_output!='json_object'):
+                raise ValueError
             messages=[]
             for message in request['messages']:
                 if (type(message) is not dict or set(message)!={'role','content'} or
@@ -220,6 +225,7 @@ class PolicyModelContinuation:
                     raise ValueError
                 messages.append({'role':message['role'],'content':message['content']})
             request={'messages':messages,'tool_definitions':[]}
+            if structured_output is not None: request['structured_output']=structured_output
             if len(json.dumps(request,ensure_ascii=True,allow_nan=False))>32768: raise ValueError
             rejection='routing_stale_request_state'
             self._state.claim_model_stage(stage_id,expected_snapshot=snapshot)
