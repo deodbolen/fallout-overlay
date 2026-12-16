@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yes_man_execution as execution
 from yes_man_mcp_runtime import build_tool_mapping, model_tool_definitions
@@ -77,6 +77,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
             if role=='personality': return self.success('A concise factual answer.')
             raise AssertionError('Unexpected model role.')
         latest=messages or self.messages
+        model_mock=Mock(side_effect=model)
         with patch.object(conversation,'classify_read_only_policy',
                           return_value={'path':'reasoning','requires_tools':False}), \
              patch.object(conversation,'policy_discovery_task',return_value=None), \
@@ -93,10 +94,12 @@ class PolicyLiveRoutingTests(unittest.TestCase):
              patch.object(conversation,'PolicyRequestState',side_effect=create_state), \
              patch.object(terminal,'policy_proposal_approval',
                           side_effect=AssertionError('Routed preparation must not request approval.')) as approval, \
-             patch('yes_man_policy_continuation._invoke_policy_model',side_effect=model) as invoke, \
+             patch('yes_man_policy_continuation._invoke_policy_model',new=model_mock) as invoke, \
+             patch('yes_man_policy_invocation._invoke_policy_model',new=model_mock) as role_invoke, \
              patch('yes_man_mcp_runtime.coordinate_tool_invocation',
                    side_effect=AssertionError('Routing must not dispatch MCP tools.')) as dispatch:
             self.last_invoke=invoke
+            self.last_role_invoke=role_invoke
             self.last_dispatch=dispatch
             self.last_approval=approval
             result=self.worker(execution.policy_reply,{},latest,context=self.context,
@@ -178,6 +181,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         self.assertFalse(output['execution_authorized'])
         self.assertFalse(output['execution_attempted'])
         self.assertEqual(invoke.call_count,2)
+        self.assertIs(self.last_role_invoke,invoke)
         dispatch.assert_not_called()
         self.last_approval.assert_not_called()
 
