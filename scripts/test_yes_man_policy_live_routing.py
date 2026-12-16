@@ -5,22 +5,33 @@ import unittest
 from unittest.mock import patch
 
 import yes_man_execution as execution
+from yes_man_mcp_runtime import build_tool_mapping, model_tool_definitions
 from yes_man_request import RequestCancelled, RequestContext
 
 
 class PolicyLiveRoutingTests(unittest.TestCase):
-    TOOL='mcp_service_read_items__abcdefghijklmnopqrst'
-
     def setUp(self):
         self.context=RequestContext('policy')
         self.selected={'policy_id':'live-routing-tests','policy_revision':2,
                        'selection_revision':3,'revision':{'profiles':5}}
         self.metadata={'snapshot':'captured-discovery-metadata'}
+        self.record=model_tool_definitions([{'server_id':'routing-test-server',
+            'name':'list_items','description':'List available items.',
+            'inputSchema':{'type':'object','properties':{},'additionalProperties':False},
+            'permission':{'tool_name':'list_items','enabled':True,'approval':'always_ask'}}])[0]
+        self.definition=self.record['definition']
+        self.TOOL=self.definition['function']['name']
+        self.tool_mapping=build_tool_mapping([self.record])
         self.status={'status':'complete','total':1,'completed':1,'failed':0}
         self.projection={'status':'complete','omitted_tool_count':0,'tools':[{
-            'canonical_name':self.TOOL,'description':'Read available items.',
+            'canonical_name':self.TOOL,'description':'List available items.',
             'description_truncated':False,'description_sanitized':False,'parameters':[],
             'parameters_complete':True,'omitted_parameter_count':0}]}
+        self.registry={'tools':[{'canonical_name':self.TOOL,'server_id':'routing-test-server',
+            'tool_name':'list_items','description':'List available items.',
+            'inputSchema':{'type':'object','properties':{},'additionalProperties':False}}],
+            'tool_mapping':self.tool_mapping,'configuration_token':'a'*64}
+        self.selection={'definitions':[self.definition],'tool_mapping':self.tool_mapping}
         self.messages=[{'role':'user','content':'Earlier question.'},
             {'role':'assistant','content':'Earlier response.'},
             {'role':'user','content':'Please explain the available items.'}]
@@ -37,6 +48,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
 
     def invoke_policy_reply(self, route_text, *, messages=None, route_effect=None):
         import yes_man_policy_conversation as conversation
+        import yes_man_mcp_terminal as terminal
         import yes_man_policy_operation as operation
         import yes_man_llm_policy_resolver as resolver
         import yes_man_policy_tool_registry as registry
@@ -55,6 +67,12 @@ class PolicyLiveRoutingTests(unittest.TestCase):
             if role=='routing':
                 if route_effect is not None: return route_effect(context)
                 return self.success(route_text)
+            if role=='tool_execution':
+                content='{"bindings":[]}'
+                tool_call={'type':'function','function':{
+                    'name':request['tool_definitions'][0]['function']['name'],'arguments':'{}'}}
+                message={'content':content,'tool_calls':[tool_call]}
+                return {'status':'success','text':content,'tool_calls':[tool_call],'message':message}
             if role=='reasoning': return self.success('A concise factual answer.')
             if role=='personality': return self.success('A concise factual answer.')
             raise AssertionError('Unexpected model role.')
@@ -69,12 +87,18 @@ class PolicyLiveRoutingTests(unittest.TestCase):
              patch.object(conversation,'resolve_selected_roles',return_value=self.selected), \
              patch.object(registry,'project_policy_capabilities_for_discovery',
                           return_value=self.projection) as project, \
+             patch.object(registry,'build_policy_tool_registry',return_value=self.registry), \
+             patch.object(registry,'project_policy_capabilities',return_value=self.projection), \
+             patch.object(registry,'select_policy_tools',return_value=self.selection), \
              patch.object(conversation,'PolicyRequestState',side_effect=create_state), \
+             patch.object(terminal,'policy_proposal_approval',
+                          side_effect=AssertionError('Routed preparation must not request approval.')) as approval, \
              patch('yes_man_policy_continuation._invoke_policy_model',side_effect=model) as invoke, \
              patch('yes_man_mcp_runtime.coordinate_tool_invocation',
                    side_effect=AssertionError('Routing must not dispatch MCP tools.')) as dispatch:
             self.last_invoke=invoke
             self.last_dispatch=dispatch
+            self.last_approval=approval
             result=self.worker(execution.policy_reply,{},latest,context=self.context,
                 policy_discovery_metadata=self.metadata,policy_discovery_status=self.status)
         return result,calls,states,invoke,dispatch,project
@@ -132,13 +156,30 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         action_json=('{"outcome":"action_proposal","operations":[{"canonical_name":"'+self.TOOL+
             '","task":"Read the available items.","dependencies":[]}]}')
         action,calls,states,invoke,dispatch,_project=self.invoke_policy_reply(action_json)
-        self.assertEqual(action,('I identified a possible operation plan, but model-proposed operations are not '
-                                 'enabled. No tool was executed.'))
-        self.assertEqual([row[1] for row in calls],['routing'])
+        self.assertEqual(action,'One operation proposal was validated and prepared. It was not authorized or executed.')
+        self.assertEqual([row[1] for row in calls],['routing','tool_execution'])
+        self.assertEqual(calls[1][2]['tool_choice'],self.TOOL)
+        self.assertEqual(calls[1][2]['tool_definitions'],[self.definition])
         self.assertEqual(states[0].snapshot()['operation_ledger']['records'],[])
         self.assertEqual(states[0].snapshot()['remaining']['mcp_calls'],0)
-        self.assertEqual(invoke.call_count,1)
+        self.assertEqual(states[0].snapshot()['remaining']['discovery_requests'],0)
+        self.assertEqual(states[0].snapshot()['remaining']['model_requests'],14)
+        self.assertEqual(states[0].snapshot()['status'],'completed')
+        stage=states[0].snapshot()['stages'][-1]
+        output=stage['output']
+        self.assertEqual(stage['role'],'tool_execution')
+        self.assertEqual(stage['costs'],{'model_requests':1,'discovery_requests':0,'mcp_calls':0})
+        self.assertEqual(output['preparation_status'],'prepared')
+        self.assertTrue(output['preparation_id'])
+        self.assertEqual(output['canonical_name'],self.TOOL)
+        self.assertEqual(len(output['definition_sha256']),64)
+        self.assertTrue(output['schema_validated'])
+        self.assertTrue(output['provenance_validated'])
+        self.assertFalse(output['execution_authorized'])
+        self.assertFalse(output['execution_attempted'])
+        self.assertEqual(invoke.call_count,2)
         dispatch.assert_not_called()
+        self.last_approval.assert_not_called()
 
     def test_invalid_proposal_fails_closed_without_reasoning_retry_or_dispatch(self):
         with self.assertRaisesRegex(ValueError,'phase=routing; reason=routing_invocation_or_proposal_rejected'):
