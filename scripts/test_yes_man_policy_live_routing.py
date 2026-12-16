@@ -186,11 +186,54 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         self.last_approval.assert_not_called()
 
     def test_invalid_proposal_fails_closed_without_reasoning_retry_or_dispatch(self):
-        with self.assertRaisesRegex(ValueError,'phase=routing; reason=routing_invocation_or_proposal_rejected'):
+        with self.assertRaisesRegex(ValueError,
+                r'phase=routing; reason=routing_proposal_validation_rejected; normalized_text_length=8; tool_call_count=0'):
             self.invoke_policy_reply('not-json')
         self.assertEqual([row[1] for row in self.last_calls],['routing'])
         self.assertEqual(self.last_invoke.call_count,1)
         self.last_dispatch.assert_not_called()
+
+    def test_routing_error_presentation_never_exposes_exception_or_response_content(self):
+        secret='private-prompt credential-value argument-value raw-response'
+        with self.assertRaises(ValueError) as raised:
+            self.invoke_policy_reply('not-json '+secret,
+                route_effect=lambda _context: (_ for _ in ()).throw(RuntimeError(secret)))
+        message=str(raised.exception)
+        self.assertIn('reason=routing_controller_invocation_failed',message)
+        for value in ('private-prompt','credential-value','argument-value','raw-response'):
+            self.assertNotIn(value,message)
+        self.assertEqual([row[1] for row in self.last_calls],['routing'])
+        self.assertEqual(self.last_invoke.call_count,1)
+        self.last_dispatch.assert_not_called()
+
+        self.context=RequestContext('policy')
+        messages=[{'role':'user','content':'Question containing '+secret}]
+        with self.assertRaises(ValueError) as raised:
+            self.invoke_policy_reply('not-json '+secret,messages=messages)
+        message=str(raised.exception)
+        self.assertIn('reason=routing_proposal_validation_rejected',message)
+        for value in ('private-prompt','credential-value','argument-value','raw-response'):
+            self.assertNotIn(value,message)
+        self.assertEqual([row[1] for row in self.last_calls],['routing'])
+        self.assertEqual(self.last_invoke.call_count,1)
+        self.last_dispatch.assert_not_called()
+
+    def test_orchestrator_reports_routing_cancellation_without_converting_it_to_error(self):
+        import yes_man_policy_conversation as conversation
+        context=RequestContext('policy')
+        calls=[]
+        def cancel_after_invocation(*_args):
+            calls.append(1)
+            context.cancel()
+            return self.success('{"outcome":"conversation"}')
+        with patch.object(conversation,'resolve_selected_roles',return_value=self.selected), \
+             patch('yes_man_policy_continuation._invoke_policy_model',side_effect=cancel_after_invocation):
+            result=self.worker(conversation.orchestrate_read_only_policy,self.messages,self.selected,context,
+                path='reasoning',requires_tools=False,capability_projection=self.projection,
+                ui_discovery_status=self.status,routing_enabled=True)
+        self.assertEqual(result['status'],'cancelled')
+        self.assertEqual(result['diagnostic'],{'phase':'routing','reason':'routing_cancelled'})
+        self.assertEqual(calls,[1])
 
     def test_cancellation_before_and_during_routing_never_retries(self):
         self.context.cancel()

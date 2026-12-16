@@ -122,7 +122,85 @@ class PolicyRoutingStageTests(TestCase):
         self.assertEqual(self.invoke.call_count,1)
         replay=self.worker(continuation.invoke_routing,plan['stage_id'],self.request)
         self.assertEqual(replay['status'],'error')
+        self.assertEqual(replay['reason'],'routing_stale_request_state')
         self.assertEqual(self.invoke.call_count,1)
+        self.dispatch_mock.assert_not_called()
+
+    def test_routing_rejection_codes_are_fixed_and_single_use(self):
+        cases=(
+            ('precondition', 'routing_request_or_stage_precondition_rejected'),
+            ('stale', 'routing_stale_request_state'),
+            ('controller', 'routing_controller_invocation_failed'),
+            ('status', 'routing_normalized_result_status_rejected'),
+            ('calls', 'routing_unexpected_native_tool_calls'),
+            ('text_type', 'routing_normalized_text_type_rejected'),
+            ('text_size', 'routing_normalized_text_too_long'),
+            ('proposal', 'routing_proposal_validation_rejected'),
+            ('completion', 'routing_stage_completion_rejected'))
+        for case,expected in cases:
+            with self.subTest(case=case):
+                self.context=RequestContext('policy')
+                state=self.state()
+                continuation=self.continuation(state)
+                plan=self.reserve_routing(continuation,state)
+                request=self.request
+                if case=='precondition':
+                    request={'messages':[],'tool_definitions':[]}
+                elif case=='stale':
+                    state.fail_stage(plan['stage_id'])
+                elif case=='controller':
+                    self.invoke.side_effect=RuntimeError('secret prompt credential argument response')
+                elif case=='status':
+                    self.invoke.return_value={'status':'error','reason':'secret provider body'}
+                elif case=='calls':
+                    self.invoke.return_value={
+                        'status':'success','text':'{}','tool_calls':[{'secret':'argument'}]}
+                elif case=='text_type':
+                    self.invoke.return_value={'status':'success','text':{'secret':'response'},'tool_calls':[]}
+                elif case=='text_size':
+                    self.invoke.return_value=self.success('x'*16385)
+                elif case=='proposal':
+                    self.invoke.return_value=self.success('INVALID PRIVATE RESPONSE')
+                elif case=='completion':
+                    self.invoke.return_value=self.success('{"outcome":"conversation"}')
+                if case=='completion':
+                    with patch.object(state,'complete_stage',side_effect=ValueError(
+                            'private completion exception with credentials')):
+                        result=self.worker(continuation.invoke_routing,plan['stage_id'],request)
+                else:
+                    result=self.worker(continuation.invoke_routing,plan['stage_id'],request)
+                self.assertEqual(result['status'],'error')
+                self.assertEqual(result['reason'],expected)
+                self.assertNotIn('secret',str(result).lower())
+                self.assertNotIn('private',str(result).lower())
+                self.assertEqual(self.invoke.call_count,0 if case=='precondition' or case=='stale' else 1)
+                self.assertEqual(state.snapshot()['status'],'failed')
+                self.dispatch_mock.assert_not_called()
+                self.invoke.reset_mock()
+                self.invoke.side_effect=None
+                self.invoke.return_value=self.success('{"outcome":"conversation"}')
+
+    def test_routing_rejection_metrics_are_bounded_and_only_from_normalized_fields(self):
+        state=self.state()
+        continuation=self.continuation(state)
+        plan=self.reserve_routing(continuation,state)
+        self.invoke.return_value={'status':'success','text':'safe response',
+                                  'tool_calls':[{'type':'function','function':{}}]}
+        result=self.worker(continuation.invoke_routing,plan['stage_id'],self.request)
+        self.assertEqual(result['reason'],'routing_unexpected_native_tool_calls')
+        self.assertEqual(result['tool_call_count'],1)
+        self.assertEqual(self.invoke.call_count,1)
+        self.dispatch_mock.assert_not_called()
+
+        self.context=RequestContext('policy')
+        state=self.state()
+        continuation=self.continuation(state)
+        plan=self.reserve_routing(continuation,state)
+        self.invoke.return_value=self.success('x'*16385)
+        result=self.worker(continuation.invoke_routing,plan['stage_id'],self.request)
+        self.assertEqual(result['reason'],'routing_normalized_text_too_long')
+        self.assertEqual(result['normalized_text_length'],16385)
+        self.assertEqual(result['tool_call_count'],0)
         self.dispatch_mock.assert_not_called()
 
     def test_cancellation_before_and_during_invocation_keeps_credit_burned(self):
