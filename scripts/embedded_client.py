@@ -5,6 +5,7 @@ import socket
 import time
 import uuid
 from mcp_delivery import MCP_FRAME_LIMIT, read_response
+from terminal_text import PROMPT_DEBUGGER_CLIPBOARD_MAX
 
 
 def request(command,*,socket_path=None,timeout=None,**details):
@@ -15,6 +16,23 @@ def request(command,*,socket_path=None,timeout=None,**details):
         stream=connection.makefile('rb')
         limit=MCP_FRAME_LIMIT if command=='mcp_response_poll' else 65536
         response=read_response(stream,limit)
+        if 'error' in response: raise ValueError(response['error'])
+        return response
+
+
+def clipboard_write(data,*,socket_path=None,timeout=15):
+    """Send bounded UTF-8 text to the native host's desktop clipboard."""
+    if type(data) is not bytes or len(data)>PROMPT_DEBUGGER_CLIPBOARD_MAX:
+        raise ValueError('Clipboard payload is invalid or too large.')
+    header=json.dumps({'command':'clipboard_write','size':len(data)}).encode()+b'\n'
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
+        connection.settimeout(timeout)
+        connection.connect(socket_path if socket_path is not None else os.environ['FALLOUT_EMBEDDED_SOCKET'])
+        connection.sendall(header)
+        connection.sendall(data)
+        connection.shutdown(socket.SHUT_WR)
+        stream=connection.makefile('rb')
+        response=read_response(stream,65536)
         if 'error' in response: raise ValueError(response['error'])
         return response
 

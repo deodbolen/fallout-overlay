@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 
+PROMPT_DEBUGGER_CLIPBOARD_MAX=8*1024*1024
+
 
 def write_all(data):
     packet=memoryview(data)

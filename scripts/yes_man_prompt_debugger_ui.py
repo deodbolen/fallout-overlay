@@ -1,11 +1,11 @@
 """Navigator views for process-local Prompt Debugger captures."""
-import base64
 import curses
 import json
+import os
 
 import yes_man_prompt_debugger as debugger
 from chat_markdown import safe_text
-from terminal_text import write_all
+from terminal_text import write_all, PROMPT_DEBUGGER_CLIPBOARD_MAX
 
 
 def _combined_body(record,formatted=False):
@@ -53,13 +53,21 @@ def _body_view(nav,record,side):
         if key in ('r','R','f','F'):
             formatted=key in ('f','F'); width=None; offset=0; notice=''
         elif key in ('c','C'):
-            try:
-                # OSC52 base64 safely carries exact bytes, with no plain-text
-                # filtering, hidden disk export or client-side size truncation.
-                write_all(b'\x1b]52;c;'+base64.b64encode(body)+b'\x07')
-                notice='Full original payload sent to terminal clipboard; terminal acceptance is unconfirmed.'
-            except Exception:
-                notice='Clipboard transfer failed; capture remains available in memory.'
+            if len(body)>PROMPT_DEBUGGER_CLIPBOARD_MAX:
+                notice='Capture exceeds the 8 MiB clipboard limit; it remains available in memory.'
+            else:
+                try:
+                    if os.environ.get('FALLOUT_EMBEDDED_SOCKET'):
+                        from embedded_client import clipboard_write
+                        clipboard_write(body)
+                        notice='Full original payload copied to the desktop clipboard.'
+                    else:
+                        # Terminal-only runs retain the existing OSC 52 behavior.
+                        import base64
+                        write_all(b'\x1b]52;c;'+base64.b64encode(body)+b'\x07')
+                        notice='Full original payload sent to terminal clipboard; terminal acceptance is unconfirmed.'
+                except Exception:
+                    notice='Clipboard copy failed; capture remains available in memory.'
         elif key in (curses.KEY_UP,'k'): offset-=1
         elif key in (curses.KEY_DOWN,'j'): offset+=1
         elif key==curses.KEY_PPAGE: offset-=visible

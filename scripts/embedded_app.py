@@ -31,7 +31,7 @@ from ssh_manager import atomic_json,state_dir
 from sounds import Sounds
 import navigator_settings
 import crt_settings
-from terminal_text import vte_text,export_text
+from terminal_text import vte_text,export_text,PROMPT_DEBUGGER_CLIPBOARD_MAX
 from network_discovery import Discovery
 from mcp_delivery import checked_outcome, encode_poll_response
 
@@ -658,11 +658,25 @@ class Host:
                 stream=connection.makefile('rb'); line=stream.readline(65537)
                 if len(line)>65536: raise ValueError('Request too large.')
                 request=json.loads(line); done=threading.Event(); response={}
+                if request.get('command')=='clipboard_write':
+                    size=request.get('size')
+                    if (set(request)!={'command','size'} or type(size) is not int or
+                            size<0 or size>PROMPT_DEBUGGER_CLIPBOARD_MAX):
+                        raise ValueError('Clipboard payload is invalid or too large.')
+                    payload=stream.read(size)
+                    if len(payload)!=size or stream.read(1):
+                        raise ValueError('Clipboard payload framing is invalid.')
+                    request['_clipboard_text']=payload.decode('utf-8',errors='backslashreplace')
                 def reply(value): response.update(value); done.set()
                 def dispatch():
                     try:
                         command=request['command']
                         if command=='launch': reply(self.launch(request['action'],request['label'],request.get('details',{})))
+                        elif command=='clipboard_write':
+                            clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                            clipboard.set_text(request['_clipboard_text'],-1)
+                            clipboard.store()
+                            reply({})
                         elif command=='shortcut_context':
                             self.shortcut_context={'section':int(request['section']),'title':str(request.get('title',''))[:160],'context':str(request.get('context',''))[:512]}
                             self.update_power_button()
@@ -739,7 +753,11 @@ class Host:
                         else: raise ValueError('Unknown host command.')
                     except Exception as error:
                         command=request.get('command')
-                        reply({'error':'MCP host request failed.' if isinstance(command,str) and command.startswith('mcp_response_') else str(error)})
+                        if command=='clipboard_write': message='Desktop clipboard write failed.'
+                        elif isinstance(command,str) and command.startswith('mcp_response_'):
+                            message='MCP host request failed.'
+                        else: message=str(error)
+                        reply({'error':message})
                     return False
                 GLib.idle_add(dispatch)
                 while not done.wait(.2):
