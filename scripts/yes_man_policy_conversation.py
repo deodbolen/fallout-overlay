@@ -238,13 +238,28 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             if routed.get('status')!='success': continuation_failed(routed)
             proposal=routed['proposal']
             if proposal['outcome']!='conversation':
-                final=state.snapshot()
-                state.finish(expected_snapshot=final)
                 if proposal['outcome']=='clarification':
+                    final=state.snapshot()
+                    state.finish(expected_snapshot=final)
                     text='To continue, please clarify: '+proposal['question']
                 else:
-                    text=('I identified a possible operation plan, but model-proposed operations are not enabled. '
-                          'No tool was executed.')
+                    phase='tool_proposal'
+                    handoff=continuation.create_handoff(routing_plan['stage_id'],history)
+                    from yes_man_policy_routed_preparation import prepare_routed_action
+                    prepared=prepare_routed_action(handoff,history,policy,context,discovery_metadata)
+                    if prepared.get('status')=='prepared':
+                        text=('One operation proposal was validated and prepared. It was not authorized '
+                              'or executed.')
+                        route_outcome='prepared'
+                    elif prepared.get('status')=='clarification_needed':
+                        text=('I cannot safely prepare that operation from the supplied details. '
+                              'Please provide the required values explicitly. No tool was authorized or executed.')
+                        route_outcome='clarification_needed'
+                    else:
+                        text=('I could not safely prepare that operation. No tool was authorized or executed.')
+                        route_outcome='preparation_failed'
+                    return outcome('success',text=text,route_response=True,
+                                   route_outcome=route_outcome)
                 return outcome('success',text=text,route_response=True,
                                route_outcome=proposal['outcome'])
             handoff=continuation.create_handoff(routing_plan['stage_id'],history)

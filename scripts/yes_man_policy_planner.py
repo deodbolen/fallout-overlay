@@ -8,7 +8,8 @@ def plan_next_stage(snapshot, outcome):
     outcome is {request_id, stage_id, decision, mcp_calls?}. stage_id is None
     initially, otherwise the latest completed stage token. Decisions are trusted
     application facts, NEVER raw model routing suggestions or output fields:
-    initial routing/simple_chat/reason/explicit_operation; reasoning answer/need_tools/need_reasoning;
+    initial routing/simple_chat/reason/explicit_operation; routing
+    routing_conversation/routing_action_proposal; reasoning answer/need_tools/need_reasoning;
     discovery tools_selected/propose_tool/no_tools/need_reasoning; execution
     answer/need_reasoning/need_tools; personality final.
 
@@ -71,9 +72,21 @@ def plan_next_stage(snapshot, outcome):
                     last.get('model_invocation_claimed') is not True or
                     last.get('costs')!={'model_requests':1,'discovery_requests':0,'mcp_calls':0}):
                 raise ValueError
+        if decision=='routing_action_proposal':
+            proposal=last.get('output',{}).get('proposal') if last is not None else None
+            if (previous!='routing' or operation_id is not None or 'mcp_calls' in outcome or
+                    snapshot.get('execution_target') is not None or
+                    snapshot.get('single_operation_discovery') is True or
+                    snapshot.get('operation_ledger',{}).get('records') or
+                    snapshot.get('continuation_contract') is not None or
+                    type(proposal) is not dict or proposal.get('outcome')!='action_proposal' or
+                    last.get('model_invocation_claimed') is not True or
+                    last.get('costs')!={'model_requests':1,'discovery_requests':0,'mcp_calls':0}):
+                raise ValueError
         transitions={None:{'routing':'routing','simple_chat':'personality','reason':'reasoning',
                            'explicit_operation':'tool_discovery','natural_operation':'tool_discovery'},
-                     'routing':{'routing_conversation':'reasoning'},
+                     'routing':{'routing_conversation':'reasoning',
+                                'routing_action_proposal':'tool_execution'},
                      'reasoning':{'answer':'personality','need_tools':'tool_discovery','need_reasoning':'reasoning'},
                      'tool_discovery':{'tools_selected':'tool_execution','propose_tool':'tool_execution',
                                        'no_tools':'personality','need_reasoning':'reasoning'},

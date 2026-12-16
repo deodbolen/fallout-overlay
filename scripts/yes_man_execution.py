@@ -70,10 +70,10 @@ def policy_reply(config, messages, *, context, **capabilities):
         from yes_man_policy_tool_registry import project_policy_capabilities_for_discovery
         projection=project_policy_capabilities_for_discovery(
             capabilities.get('policy_discovery_metadata',{}),ui_status)
-        discovery_options={'capability_projection':projection,'ui_discovery_status':ui_status}
+        discovery_options={'capability_projection':projection,'ui_discovery_status':ui_status,
+                           'discovery_metadata':capabilities.get('policy_discovery_metadata')}
         if discovery_task is not None:
             discovery_options.update({'advisory_discovery_task':discovery_task,
-                'discovery_metadata':capabilities.get('policy_discovery_metadata'),
                 'approval_handler':capabilities.get('policy_approval_handler')})
         outcome=orchestrate_read_only_policy(messages,selected,context,**classification,
             **discovery_options,routing_enabled=discovery_task is None)
