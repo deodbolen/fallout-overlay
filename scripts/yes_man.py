@@ -20,10 +20,22 @@ CONNECTION_FIELDS=('protocol','api_protocol','structured_output','url','model','
 SYSTEM=Path(__file__).with_name('yes_man_prompt.txt').read_text(encoding='utf-8').strip()
 
 
+def _validate_structured_output(value):
+    if value is not None and (type(value) is not str or value!='json_object'):
+        raise ValueError('Choose a supported structured-output capability.')
+    return value
+
+
+def _loaded_setting(data,key,default):
+    value=data.get(key,default)
+    if key=='structured_output': return _validate_structured_output(value)
+    return value if isinstance(value,type(default)) else default
+
+
 def settings():
     try:
         data,revision=profile_store.read(config_dir())
-        result={key:data.get(key,value) if isinstance(data.get(key,value),type(value)) else value for key,value in DEFAULT.items()}
+        result={key:_loaded_setting(data,key,value) for key,value in DEFAULT.items()}
     except (OSError,ValueError,AttributeError): result=dict(DEFAULT); revision=profile_store.UNSET
     result.update(yes_man_tool_settings.settings())
     return profile_store.ProfileConfig(result,revision)
@@ -32,9 +44,7 @@ def settings():
 def validate(config):
     verify_tls=config.get('verify_tls',True) is not False
     search_enabled=config.get('search_enabled',True) is True
-    structured_output=config.get('structured_output')
-    if structured_output is not None and (type(structured_output) is not str or structured_output!='json_object'):
-        raise ValueError('Choose a supported structured-output capability.')
+    structured_output=_validate_structured_output(config.get('structured_output'))
     config={key:str(config.get(key,value)).strip() for key,value in DEFAULT.items()
             if key not in ('verify_tls','search_enabled','structured_output')}
     config['structured_output']=structured_output
@@ -67,8 +77,7 @@ def profile_snapshot():
 def profile_editor_state():
     """Return settings, active name, and revision from one file snapshot."""
     document,revision=profile_snapshot()
-    config={key:document.get(key,value) if isinstance(document.get(key,value),type(value)) else value
-            for key,value in DEFAULT.items()}
+    config={key:_loaded_setting(document,key,value) for key,value in DEFAULT.items()}
     config.update(yes_man_tool_settings.settings())
     name=document.get('active_profile','')
     return profile_store.ProfileConfig(config,revision),name if name in document.get('profiles',{}) else '',revision
