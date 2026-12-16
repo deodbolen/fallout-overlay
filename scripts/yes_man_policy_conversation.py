@@ -17,7 +17,12 @@ _CONTINUATION_REASONS=frozenset({
     'invalid_model_request','invalid_model_response','malformed_native_tool_call_envelope',
     'gateway_or_provider_request_rejected','provider_authentication_rejected',
     'provider_response_incomplete','provider_response_error','model_or_policy_request_failed',
-    'provider_explicit_refusal','routing_invocation_or_proposal_rejected'})
+    'provider_explicit_refusal','routing_request_or_stage_precondition_rejected',
+    'routing_stale_request_state','routing_controller_invocation_failed',
+    'routing_normalized_result_status_rejected','routing_unexpected_native_tool_calls',
+    'routing_normalized_text_type_rejected','routing_normalized_text_too_long',
+    'routing_proposal_validation_rejected','routing_stage_completion_rejected',
+    'routing_cancelled'})
 
 
 def _routing_request(history, capability_projection, ui_discovery_status):
@@ -152,10 +157,14 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
     state=None
     phase='request_validation'
     reason='local_stage_validation_failed'
+    diagnostic_details={}
     def continuation_failed(result):
-        nonlocal reason
+        nonlocal reason,diagnostic_details
         category=result.get('reason')
         reason=category if type(category) is str and category in _CONTINUATION_REASONS else 'model_or_policy_request_failed'
+        diagnostic_details={key:result[key] for key,limit in
+            (('normalized_text_length',4*1024*1024),('tool_call_count',4*1024*1024))
+            if type(result.get(key)) is int and 0<=result[key]<=limit}
         raise ValueError
     def outcome(status, **fields):
         if state is not None: fields['request_id']=state.snapshot()['request_id']
@@ -342,6 +351,8 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
         return outcome('success',text=result['text'],factual_answer=deepcopy(result['factual_answer']))
     except RequestCancelled:
         if state is not None: state.cancel()
+        if phase=='routing':
+            return outcome('cancelled',diagnostic={'phase':'routing','reason':'routing_cancelled'})
         return outcome('cancelled')
     except Exception:
         if context.is_cancelled():
@@ -352,5 +363,6 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             if snapshot['status']=='pending' and snapshot['current_stage'] is not None:
                 try: state.fail_stage(snapshot['current_stage'])
                 except (ValueError,RequestCancelled): pass
-        return outcome('error',code='read_only_stage_failed',diagnostic={'phase':phase,'reason':reason},
+        return outcome('error',code='read_only_stage_failed',diagnostic={
+                       'phase':phase,'reason':reason,**diagnostic_details},
                        error='Read-only Policy conversation is invalid, unavailable, or failed. No retry was attempted.')

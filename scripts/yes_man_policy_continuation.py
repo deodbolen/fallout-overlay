@@ -194,14 +194,19 @@ class PolicyModelContinuation:
         context.raise_if_cancelled()
         claimed=False
         snapshot=None
+        rejection='routing_request_or_stage_precondition_rejected'
+        diagnostic={}
         try:
             if threading.current_thread() is threading.main_thread(): raise ValueError
             snapshot=self._state.snapshot()
             if (snapshot['status']!='pending' or snapshot['policy_id']!=self._policy['policy_id'] or
-                    not snapshot['stages']): raise ValueError
+                    not snapshot['stages']):
+                rejection='routing_stale_request_state'
+                raise ValueError
             stage=snapshot['stages'][-1]
             if (stage['id']!=stage_id or stage['status']!='pending' or stage['role']!='routing' or
                     stage['costs']!={'model_requests':1,'discovery_requests':0,'mcp_calls':0}):
+                rejection='routing_stale_request_state'
                 raise ValueError
             if (type(request) is not dict or set(request)!={'messages','tool_definitions'} or
                     request['tool_definitions']!=[] or type(request['messages']) is not list or
@@ -216,18 +221,34 @@ class PolicyModelContinuation:
                 messages.append({'role':message['role'],'content':message['content']})
             request={'messages':messages,'tool_definitions':[]}
             if len(json.dumps(request,ensure_ascii=True,allow_nan=False))>32768: raise ValueError
+            rejection='routing_stale_request_state'
             self._state.claim_model_stage(stage_id,expected_snapshot=snapshot)
             claimed=True
             context.raise_if_cancelled()
+            rejection='routing_controller_invocation_failed'
             with model_role('routing'):
                 result=_invoke_policy_model(self._policy,'routing',request,context)
             context.raise_if_cancelled()
-            if (type(result) is not dict or result.get('status')!='success' or
-                    result.get('tool_calls') or type(result.get('text')) is not str or
-                    len(result['text'])>16384): raise ValueError
+            rejection='routing_normalized_result_status_rejected'
+            if type(result) is not dict or result.get('status')!='success': raise ValueError
+            calls=result.get('tool_calls')
+            if type(calls) is list: diagnostic['tool_call_count']=len(calls)
+            if calls:
+                rejection='routing_unexpected_native_tool_calls'
+                raise ValueError
+            text=result.get('text')
+            if type(text) is not str:
+                rejection='routing_normalized_text_type_rejected'
+                raise ValueError
+            diagnostic['normalized_text_length']=len(text)
+            if len(text)>16384:
+                rejection='routing_normalized_text_too_long'
+                raise ValueError
+            rejection='routing_proposal_validation_rejected'
             from yes_man_policy_routing import parse_routing_proposal
-            proposal=parse_routing_proposal(result['text'],self._capability_projection)
+            proposal=parse_routing_proposal(text,self._capability_projection)
             context.raise_if_cancelled()
+            rejection='routing_stage_completion_rejected'
             self._state.complete_stage(stage_id,{'proposal':proposal})
             self._routing_worker=threading.get_ident()
             return {'status':'success','role':'routing','proposal':proposal,
@@ -239,7 +260,7 @@ class PolicyModelContinuation:
             context.raise_if_cancelled()
             try: self._state.fail_stage(stage_id)
             except ValueError: pass
-            return {'status':'error','reason':'routing_invocation_or_proposal_rejected',
+            return {'status':'error','reason':rejection,**diagnostic,
                     'error':'Policy Routing is invalid, unavailable, or failed. No retry was attempted.'}
 
     def create_handoff(self, stage_id, conversation):

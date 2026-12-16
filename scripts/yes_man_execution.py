@@ -100,8 +100,13 @@ def policy_reply(config, messages, *, context, **capabilities):
             if (phase in ('request_validation','routing','initial_reasoning','stage_transition','advisory_discovery',
                           'answer_reasoning','personality','final_completion') and
                     type(reason) is str and reason in _CONTINUATION_REASONS):
-                raise ValueError('Read-only Policy conversation failed [phase='+phase+'; reason='+reason+
-                                 ']. No retry was attempted.')
+                detail='Read-only Policy conversation failed [phase='+phase+'; reason='+reason
+                for key,maximum in (('normalized_text_length',4*1024*1024),
+                                    ('tool_call_count',4*1024*1024)):
+                    value=diagnostic.get(key)
+                    if type(value) is int and 0<=value<=maximum:
+                        detail+='; '+key+'='+str(value)
+                raise ValueError(detail+']. No retry was attempted.')
         raise ValueError('Read-only Policy conversation could not be completed. No fallback or retry was attempted.')
     if presentation_handler is not None:
         presentation_handler({'factual_answer':outcome['factual_answer'],'execution':outcome.get('execution')})
