@@ -14,6 +14,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         self.context=RequestContext('policy')
         self.selected={'policy_id':'live-routing-tests','policy_revision':2,
                        'selection_revision':3,'revision':{'profiles':5}}
+        self.resolved_roles=self.resolved(structured_output=None)
         self.metadata={'snapshot':'captured-discovery-metadata'}
         self.record=model_tool_definitions([{'server_id':'routing-test-server',
             'name':'list_items','description':'List available items.',
@@ -36,6 +37,17 @@ class PolicyLiveRoutingTests(unittest.TestCase):
             {'role':'assistant','content':'Earlier response.'},
             {'role':'user','content':'Please explain the available items.'}]
 
+    def resolved(self, *, structured_output=None, default_structured_output=None,
+                 routing_protocol='OpenAI compatible'):
+        return {'policy_id':self.selected['policy_id'],'roles':{
+            'routing':{'connection':{'protocol':routing_protocol,'structured_output':structured_output}},
+            'default':{'connection':{'protocol':'OpenAI compatible',
+                                     'structured_output':default_structured_output}},
+            'reasoning':{'connection':{'protocol':'OpenAI compatible','structured_output':None}},
+            'personality':{'connection':{'protocol':'OpenAI compatible','structured_output':None}},
+            'tool_discovery':{'connection':{'protocol':'OpenAI compatible','structured_output':None}},
+            'tool_execution':{'connection':{'protocol':'OpenAI compatible','structured_output':None}}}}
+
     @staticmethod
     def success(text):
         # Match the normalized provider response consumed by PolicyContinuation.
@@ -46,7 +58,9 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as workers:
             return workers.submit(function,*args,**kwargs).result(timeout=5)
 
-    def invoke_policy_reply(self, route_text, *, messages=None, route_effect=None):
+    def invoke_policy_reply(self, route_text, *, messages=None, route_effect=None,
+                            routing_capability=None, default_capability=None,
+                            routing_protocol='OpenAI compatible'):
         import yes_man_policy_conversation as conversation
         import yes_man_mcp_terminal as terminal
         import yes_man_policy_operation as operation
@@ -77,6 +91,9 @@ class PolicyLiveRoutingTests(unittest.TestCase):
             if role=='personality': return self.success('A concise factual answer.')
             raise AssertionError('Unexpected model role.')
         latest=messages or self.messages
+        resolved=self.resolved(structured_output=routing_capability,
+                               default_structured_output=default_capability,
+                               routing_protocol=routing_protocol)
         model_mock=Mock(side_effect=model)
         with patch.object(conversation,'classify_read_only_policy',
                           return_value={'path':'reasoning','requires_tools':False}), \
@@ -84,8 +101,8 @@ class PolicyLiveRoutingTests(unittest.TestCase):
              patch.object(operation,'explicit_policy_sequence',return_value=None), \
              patch.object(operation,'explicit_policy_operation',return_value=None), \
              patch.object(operation,'natural_policy_operation',return_value=None), \
-             patch.object(resolver,'resolve_selected_roles',return_value=self.selected), \
-             patch.object(conversation,'resolve_selected_roles',return_value=self.selected), \
+             patch.object(resolver,'resolve_selected_roles',return_value=resolved), \
+             patch.object(conversation,'resolve_selected_roles',return_value=resolved), \
              patch.object(registry,'project_policy_capabilities_for_discovery',
                           return_value=self.projection) as project, \
              patch.object(registry,'build_policy_tool_registry',return_value=self.registry), \
@@ -115,6 +132,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         self.assertEqual(calls[0][0],self.selected)
         request=calls[0][2]
         self.assertEqual(request['tool_definitions'],[])
+        self.assertNotIn('structured_output',request)
         self.assertLessEqual(len(request['messages']),32)
         self.assertLessEqual(len(json.dumps(request,ensure_ascii=True,allow_nan=False)),32768)
         self.assertEqual(request['messages'][-1],self.messages[-1])
@@ -226,7 +244,7 @@ class PolicyLiveRoutingTests(unittest.TestCase):
             calls.append(1)
             context.cancel()
             return self.success('{"outcome":"conversation"}')
-        with patch.object(conversation,'resolve_selected_roles',return_value=self.selected), \
+        with patch.object(conversation,'resolve_selected_roles',return_value=self.resolved_roles), \
              patch('yes_man_policy_continuation._invoke_policy_model',side_effect=cancel_after_invocation):
             result=self.worker(conversation.orchestrate_read_only_policy,self.messages,self.selected,context,
                 path='reasoning',requires_tools=False,capability_projection=self.projection,
@@ -311,10 +329,13 @@ class PolicyLiveRoutingTests(unittest.TestCase):
     def test_routing_role_invocation_selects_configured_routing_connection(self):
         import yes_man_llm_controller as controller
         context=RequestContext('policy')
-        routing={'id':'routing-profile','api_key':'routing-secret'}
-        default={'id':'default-profile','api_key':'default-secret'}
+        routing={'id':'routing-profile','connection':{'protocol':'OpenAI compatible',
+                 'structured_output':'json_object','api_key':'routing-secret'}}
+        default={'id':'default-profile','connection':{'protocol':'OpenAI compatible',
+                 'structured_output':None,'api_key':'default-secret'}}
         resolved={'policy_id':self.selected['policy_id'],'roles':{'routing':routing,'default':default}}
-        request={'messages':[{'role':'user','content':'Route this request.'}],'tool_definitions':[]}
+        request={'messages':[{'role':'user','content':'Route this request.'}],
+                 'tool_definitions':[],'structured_output':'json_object'}
         with patch.object(controller,'resolve_selected_roles',return_value=resolved), \
              patch.object(controller,'invoke_role_model',return_value=self.success('{"outcome":"conversation"}')) as invoke:
             result=self.worker(controller.invoke_policy_role,self.selected,'routing',request,context)
@@ -322,6 +343,60 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         invoke.assert_called_once_with(routing,request,context)
         self.assertIsNot(invoke.call_args.args[0],default)
         self.assertNotIn('routing-secret',json.dumps(request))
+
+    def test_routing_capability_is_role_specific_and_unconfigured_request_is_unchanged(self):
+        configured,calls,states,invoke,dispatch,_project=self.invoke_policy_reply(
+            '{"outcome":"conversation"}',routing_capability='json_object')
+        self.assertEqual(configured,'A concise factual answer.')
+        self.assertEqual(calls[0][2]['structured_output'],'json_object')
+        self.assertTrue(all('structured_output' not in row[2] for row in calls[1:]))
+        self.assertEqual(states[0].snapshot()['remaining']['model_requests'],13)
+        self.assertEqual(invoke.call_count,3)
+        dispatch.assert_not_called()
+
+        default_only,calls,states,invoke,dispatch,_project=self.invoke_policy_reply(
+            '{"outcome":"conversation"}',default_capability='json_object')
+        self.assertEqual(default_only,'A concise factual answer.')
+        self.assertNotIn('structured_output',calls[0][2])
+        self.assertEqual(invoke.call_count,3)
+        dispatch.assert_not_called()
+
+    def test_routing_capability_metadata_rejections_happen_before_model_inference(self):
+        import yes_man_llm_controller as controller
+        context=RequestContext('policy')
+        request={'messages':[{'role':'user','content':'Route this request.'}],'tool_definitions':[]}
+        configured=self.resolved(structured_output='json_object')
+        missing_metadata=self.resolved()
+        del missing_metadata['roles']['routing']['connection']['structured_output']
+        for label,resolved,request_value,stale in (
+                ('missing request option',configured,request,False),
+                ('missing trusted metadata',missing_metadata,request,False),
+                ('unconfigured but requested',self.resolved(),{**request,'structured_output':'json_object'},False),
+                ('native Ollama',self.resolved(structured_output='json_object',routing_protocol='Ollama'),
+                 {**request,'structured_output':'json_object'},False),
+                ('stale profile revision',configured,{**request,'structured_output':'json_object'},True)):
+            with self.subTest(label=label):
+                with patch.object(controller,'resolve_selected_roles',
+                                  side_effect=ValueError('stale') if stale else None,
+                                  return_value=resolved) as resolve, \
+                     patch.object(controller,'invoke_role_model') as invoke:
+                    result=self.worker(controller.invoke_policy_role,self.selected,'routing',request_value,context)
+                self.assertEqual(result['status'],'error')
+                invoke.assert_not_called()
+                if stale:
+                    resolve.assert_called_once_with(expected_revision=self.selected['revision'],
+                        expected_policy_revision=self.selected['policy_revision'],
+                        expected_selection_revision=self.selected['selection_revision'])
+
+    def test_structured_routing_still_rejects_malformed_json_without_retry(self):
+        with self.assertRaisesRegex(ValueError,
+                r'phase=routing; reason=routing_proposal_validation_rejected'):
+            self.invoke_policy_reply('not-json',routing_capability='json_object')
+        self.assertEqual([row[1] for row in self.last_calls],['routing'])
+        self.assertEqual(self.last_calls[0][2]['structured_output'],'json_object')
+        self.assertEqual(self.last_invoke.call_count,1)
+        self.assertEqual(self.last_states[0].snapshot()['remaining']['model_requests'],15)
+        self.last_dispatch.assert_not_called()
 
     def test_prompt_debugger_records_routing_at_transport_interception(self):
         import yes_man_prompt_debugger as debugger
