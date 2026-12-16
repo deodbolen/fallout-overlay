@@ -89,7 +89,8 @@ def invoke_role_model(resolved_connection, request, context=None):
             choice_options['structured_output']=structured_output
         import yes_man
         supplied=resolved_connection['connection']
-        if any(key not in supplied or type(supplied[key]) is not (bool if key=='verify_tls' else str)
+        expected_types={'verify_tls':(bool,), 'structured_output':(type(None),str)}
+        if any(key not in supplied or type(supplied[key]) not in expected_types.get(key,(str,))
                for key in yes_man.CONNECTION_FIELDS):
             raise ValueError
         config=yes_man._connection_settings(deepcopy(resolved_connection['connection']))
