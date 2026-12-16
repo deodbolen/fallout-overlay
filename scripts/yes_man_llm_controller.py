@@ -61,7 +61,9 @@ def invoke_policy_role(selected_policy, role, request, context):
         if resolved['policy_id']!=snapshot['policy_id']: raise ValueError
         if role=='routing':
             routing=resolved['roles']['routing']['connection']
-            capability=routing.get('structured_output')
+            if type(routing) is not dict or 'structured_output' not in routing:
+                raise ValueError
+            capability=routing['structured_output']
             if (capability is not None and
                     (type(capability) is not str or capability!='json_object')):
                 raise ValueError
