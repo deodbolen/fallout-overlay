@@ -7,10 +7,14 @@ if __name__ != '__main__':
 import os
 from pathlib import Path
 import socket
+import pty
+import select
+import curses
 import tempfile
 import traceback
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 work=tempfile.TemporaryDirectory(prefix='fallout-embedded-check-')
 root=Path(work.name)
@@ -33,9 +37,37 @@ def guard(callback):
 
 def start_editor():
     assert host.navigator.get_font().to_string()==NAV_FONT
+    yes_man_input_check()
     record=host.launch('editor','Nano test',{'path':str(document),'cwd':str(root)})
     records['editor']=record['id']; host.show_session(record['id'])
     GLib.timeout_add(800,guard(edit_document))
+
+def yes_man_input_check():
+    host.yes_man_visible=True
+    terminal=Mock()
+    shift=SimpleNamespace(keyval=Gdk.KEY_Return,state=Gdk.ModifierType.SHIFT_MASK)
+    assert host.nav_keys(terminal,shift) is True
+    terminal.feed_child.assert_called_once_with(b'\x1b[13;2u')
+    ctrl_enter=SimpleNamespace(keyval=Gdk.KEY_Return,state=Gdk.ModifierType.CONTROL_MASK)
+    assert host.nav_keys(terminal,ctrl_enter) is True
+    assert terminal.feed_child.call_count==1
+    clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    clipboard.set_text('Apple\nBanana\nOrange\nGrape',-1)
+    ctrl_v=SimpleNamespace(keyval=Gdk.KEY_v,state=Gdk.ModifierType.CONTROL_MASK)
+    assert host.nav_keys(terminal,ctrl_v) is True
+    deadline=__import__('time').monotonic()+2
+    while terminal.feed_child.call_count<2 and __import__('time').monotonic()<deadline:
+        while Gtk.events_pending(): Gtk.main_iteration_do(False)
+        __import__('time').sleep(.01)
+    terminal.feed_child.assert_called_with(b'\x1b[200~Apple\nBanana\nOrange\nGrape\x1b[201~')
+    paste_menu=Gtk.MenuItem(label='Paste')
+    host.paste_menu(terminal)
+    deadline=__import__('time').monotonic()+2
+    while terminal.feed_child.call_count<3 and __import__('time').monotonic()<deadline:
+        while Gtk.events_pending(): Gtk.main_iteration_do(False)
+        __import__('time').sleep(.01)
+    terminal.feed_child.assert_called_with(b'\x1b[200~Apple\nBanana\nOrange\nGrape\x1b[201~')
+    host.yes_man_visible=False
 
 def edit_document():
     record=host.records[records['editor']]

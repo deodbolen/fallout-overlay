@@ -397,6 +397,19 @@ class Host:
         widget.sudo_retry_count=count
 
     def nav_keys(self,widget,event):
+        if self.yes_man_visible:
+            shift=bool(event.state&Gdk.ModifierType.SHIFT_MASK)
+            ctrl=bool(event.state&Gdk.ModifierType.CONTROL_MASK)
+            if event.keyval in (Gdk.KEY_Return,Gdk.KEY_KP_Enter):
+                if shift and not ctrl:
+                    widget.feed_child(b'\x1b[13;2u')
+                    return True
+                if ctrl: return True
+            if event.keyval in (Gdk.KEY_Return,Gdk.KEY_KP_Enter) and (shift or ctrl):
+                return True
+            if event.keyval in (Gdk.KEY_v,Gdk.KEY_V) and event.state&Gdk.ModifierType.CONTROL_MASK:
+                self.paste_yes_man(widget)
+                return True
         if self.yes_man_visible and event.keyval==Gdk.KEY_Escape:
             # Bypass VTE's Escape/selection handling and terminal sequence timing.
             if self.nav_pid:
@@ -425,6 +438,16 @@ class Host:
             widget.feed_child(b'\x0f'); return True
         return False
 
+    def paste_yes_man(self,widget):
+        clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clipboard.request_text(lambda _clipboard,text: self.feed_bracketed_paste(
+            widget,(text or '').replace('\r\n','\n').replace('\r','\n')))
+
+    @staticmethod
+    def feed_bracketed_paste(widget,text):
+        """Preserve the existing terminal protocol around one clipboard payload."""
+        widget.feed_child(b'\x1b[200~'+text.encode('utf-8')+b'\x1b[201~')
+
     def terminal_menu(self,widget,event):
         if event.button!=3: return False
         menu=Gtk.Menu()
@@ -439,13 +462,17 @@ class Host:
         export.connect('activate',lambda item:self.export_terminal_text(widget))
         menu.append(export)
         paste=Gtk.MenuItem(label='Paste')
-        paste.connect('activate',lambda item: widget.paste_clipboard())
+        paste.connect('activate',lambda item: self.paste_menu(widget))
         menu.append(paste)
         select=Gtk.MenuItem(label='Select all')
         select.connect('activate',lambda item: widget.select_all())
         menu.append(select)
         menu.show_all(); menu.popup_at_pointer(event)
         return True
+
+    def paste_menu(self,widget):
+        if self.yes_man_visible: self.paste_yes_man(widget)
+        else: widget.paste_clipboard()
 
     def copy_all_terminal_text(self,widget):
         text=vte_text(widget,Gio,Vte)
