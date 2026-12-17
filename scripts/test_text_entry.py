@@ -18,6 +18,15 @@ class TextEntryTests(unittest.TestCase):
         field.edit('\x15')
         self.assertEqual((field.value,field.position),('',0))
 
+    def test_large_multiline_insert_and_edit_is_unbounded(self):
+        field=TextField()
+        pasted='line one\n'+('x'*5000)+'\nline three'
+        field.insert(pasted)
+        self.assertEqual(field.value,pasted)
+        field.edit(curses.KEY_HOME)
+        field.edit('!')
+        self.assertEqual(field.value,'!'+pasted)
+
     def test_empty_field_has_border_and_cursor_inside(self):
         screen=Mock(); screen.getmaxyx.return_value=(24,80)
         draw_box(screen,TextField())

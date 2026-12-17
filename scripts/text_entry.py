@@ -27,9 +27,15 @@ class TextField:
                 self.position-=1
         elif key==curses.KEY_DC: self.value=self.value[:self.position]+self.value[self.position+1:]
         elif key=='\x15': self.replace('')
-        elif isinstance(key,str) and key.isprintable() and len(self.value)+len(key)<=512:
+        elif isinstance(key,str) and key.isprintable():
             self.value=self.value[:self.position]+key+self.value[self.position:]
             self.position+=len(key)
+
+    def insert(self,text):
+        """Insert pasted text verbatim, including line breaks."""
+        if text:
+            self.value=self.value[:self.position]+text+self.value[self.position:]
+            self.position+=len(text)
 
 
 def cursor(visible):

@@ -84,6 +84,18 @@ class ExecutionModeUITests(unittest.TestCase):
         self.assertIn({'role': 'assistant', 'content': 'Controlled Policy answer'}, frames[-1]['messages'])
         self.assertFalse(ui._execution_state(nav)['active'])
 
+    def test_multiline_paste_and_shift_enter_submit_once_in_both_modes(self):
+        for mode in ('standard','policy'):
+            with self.subTest(mode=mode):
+                if mode=='policy': store.save({'execution_mode':'policy'})
+                paste='first line\n'+('x'*600)+'\nlast line'
+                actions=[('paste',paste),'shift_enter','!','\n','finish','\x00','\x1b']
+                with patch.object(ui.execution_mode_store,'load',return_value={'execution_mode':mode}):
+                    nav, frames, contexts, calls=thinking.ThinkingIndicatorTests().run_chat(actions)
+                self.assertEqual(calls,1 if mode=='standard' else 0)
+                self.assertEqual(nav.yes_man_messages[2],{'role':'user','content':paste+'\n!'})
+                self.assertEqual(contexts[0].execution_mode,mode)
+
     def test_active_switch_is_rejected_before_menu_and_again_before_save(self):
         nav = self.nav(1)
         state, token, _ = ui._begin_request(nav)

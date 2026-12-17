@@ -1439,6 +1439,8 @@ def chat(nav):
                 continue
             if key in (curses.KEY_UP,curses.KEY_PPAGE): offset=max(0,offset-(visible if key==curses.KEY_PPAGE else 1))
             elif key in (curses.KEY_DOWN,curses.KEY_NPAGE): offset+=visible if key==curses.KEY_NPAGE else 1
+            elif key=='shift_enter': field.insert('\n')
+            elif isinstance(key,tuple) and key and key[0]=='paste': field.insert(key[1])
             elif key in ('\n','\r',curses.KEY_ENTER) and task is None:
                 value=field.value.strip()
                 if not value and selected_tool is not None: value='Run '+tool_label
