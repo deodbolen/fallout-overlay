@@ -20,7 +20,8 @@ class ThinkingIndicatorTests(unittest.TestCase):
         mode_loader.start()
         self.addCleanup(mode_loader.stop)
 
-    def run_chat(self, actions, response='New answer', *, expected_notices=()):
+    def run_chat(self, actions, response='New answer', *, expected_notices=(), mode='standard',
+                 reply_override=None, policy_reply_override=None):
         history = [{'role': 'user', 'content': 'Earlier question'},
                    {'role': 'assistant', 'content': 'Earlier answer'}]
         # Identical text can be legitimate historical data. It must not be
@@ -34,6 +35,7 @@ class ThinkingIndicatorTests(unittest.TestCase):
         jobs = []
         frames = []
         contexts = []
+        paste_request_counts=[]
         script = iter(actions)
 
         def deferred_thread(*, target, daemon):
@@ -63,10 +65,31 @@ class ThinkingIndicatorTests(unittest.TestCase):
             stack.enter_context(patch('yes_man_ui.cursor'))
             stack.enter_context(patch('yes_man_ui.curses.mousemask', return_value=(0, 0)))
             stack.enter_context(patch('yes_man_ui.chat_panel', side_effect=panel))
-            stack.enter_context(patch('yes_man_ui.read_key', side_effect=read))
+            if any(isinstance(action,tuple) and action and action[0]=='paste' for action in actions):
+                def read_terminal(screen,*args):
+                    action=read(*args)
+                    if isinstance(action,tuple) and action and action[0]=='paste':
+                        paste_screen=Mock()
+                        paste_screen.get_wch.side_effect=list('\x1b[200~'+action[1]+'\x1b[201~')
+                        from navigator_input import read_key as decode_key
+                        event=decode_key(paste_screen,*args)
+                        if not (isinstance(event,tuple) and event[0]=='paste'):
+                            raise AssertionError('Bracketed paste was not decoded as one event')
+                        if len(jobs): raise AssertionError('Pasting started an LLM worker')
+                        paste_request_counts.append(0)
+                        return event
+                    return action
+                stack.enter_context(patch('yes_man_ui.read_key',side_effect=read_terminal))
+            else:
+                stack.enter_context(patch('yes_man_ui.read_key', side_effect=read))
             stack.enter_context(patch('yes_man_ui.threading.Thread', side_effect=deferred_thread))
             options = {'side_effect': response} if isinstance(response, (Exception, list)) else {'return_value': response}
             reply = stack.enter_context(patch('yes_man.reply', **options))
+            if reply_override is not None:
+                reply.side_effect=None
+                reply.return_value=reply_override
+            if policy_reply_override is not None: stack.enter_context(patch('yes_man_execution.policy_reply',return_value=policy_reply_override))
+            if mode!='standard': stack.enter_context(patch('yes_man_ui.execution_mode_store.load',return_value={'execution_mode':mode}))
             ui.chat(nav)
             # Complete any abandoned worker after exit: cancellation must stop
             # it publishing a late response or a new thinking entry.
@@ -77,6 +100,8 @@ class ThinkingIndicatorTests(unittest.TestCase):
         # indicator-like historical notice and reject all unexpected notices.
         self.assertEqual([row for row in nav.yes_man_display_messages if row['role'] == 'notice'],
                          [legitimate] + deepcopy(list(expected_notices)))
+        if paste_request_counts:
+            return nav, frames, contexts, calls, paste_request_counts
         return nav, frames, contexts, calls
 
     def test_success_removes_only_the_request_indicator(self):

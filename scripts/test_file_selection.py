@@ -39,6 +39,12 @@ class FileSelectionTests(unittest.TestCase):
             screen.get_wch.side_effect=list('\x1b[1;2'+suffix)
             self.assertEqual(read_key(screen),expected)
 
+    def test_bracketed_paste_is_one_event_with_literal_newlines(self):
+        screen=Mock()
+        screen.get_wch.side_effect=list('\x1b[200~first\nsecond\r\nthird\x1b[201~')
+        self.assertEqual(read_key(screen,100),('paste','first\nsecond\nthird'))
+        self.assertEqual(screen.timeout.call_args_list[-1].args,(100,))
+
     def test_copy_group_and_conflict_preflight(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder); dest=root/'dest'; dest.mkdir()

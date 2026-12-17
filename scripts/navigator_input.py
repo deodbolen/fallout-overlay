@@ -21,26 +21,6 @@ def _read_paste(screen):
 
 def read_key(screen,delay=-1):
     key=screen.get_wch()
-    if key== '\x1b':
-        screen.timeout(30)
-        try:
-            following=screen.get_wch()
-        except curses.error:
-            return key
-        if following=='[':
-            sequence='['
-            for _ in range(32):
-                try: part=screen.get_wch()
-                except curses.error: break
-                sequence+=part if isinstance(part,str) else ''
-                if isinstance(part,str) and part in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz~': break
-            if sequence=='[200~':
-                screen.timeout(delay)
-                return ('paste',_read_paste(screen))
-            if sequence=='[13;2u': return 'shift_enter'
-            return -1
-        screen.timeout(delay)
-        return key
     if key!='\x1b': return key
     screen.timeout(30)
     try:
@@ -58,9 +38,15 @@ def read_key(screen,delay=-1):
                 try: part=screen.get_wch()
                 except curses.error: break
                 if isinstance(part,str): sequence+=part
-                if isinstance(part,int) or (isinstance(part,str) and '@'<=part<='~'):
+                if isinstance(part,int) or (isinstance(part,str) and part in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'):
+                    break
+                if isinstance(part,str) and part=='~' and sequence not in ('[200','[201'):
                     break
             if not alt_prefix:
+                if sequence=='[200~':
+                    # Consume the transaction before chat can see embedded Enter.
+                    return ('paste',_read_paste(screen))
+                if sequence=='[13;2u': return 'shift_enter'
                 recognized={'[1;2A':'select_up','[1;2B':'select_down',
                             '[1;5D':('section','ctrl',-1),'[1;5C':('section','ctrl',1),
                             '[1;6D':('section','ctrlshift',-1),'[1;6C':('section','ctrlshift',1),
