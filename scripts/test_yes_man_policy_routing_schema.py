@@ -164,7 +164,7 @@ class PolicyRoutingSchemaTests(unittest.TestCase):
                dict(self.projection(), unexpected=True)]
         for projection in bad:
             with self.subTest(projection=projection), self.assertRaises(ValueError):
-                self.schema(projection)
+                routing_schema.build_routing_schema(projection)
 
     def test_schema_is_deterministic_and_enforces_byte_boundary(self):
         projection = self.projection()
