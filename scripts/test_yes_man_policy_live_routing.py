@@ -82,9 +82,10 @@ class PolicyLiveRoutingTests(unittest.TestCase):
                 if route_effect is not None: return route_effect(context)
                 return self.success(route_text)
             if role=='tool_execution':
-                content='{"bindings":[]}'
+                content=''
                 tool_call={'type':'function','function':{
-                    'name':request['tool_definitions'][0]['function']['name'],'arguments':'{}'}}
+                    'name':'policy_prepare_routed_action',
+                    'arguments':'{"arguments":{},"bindings":[]}'}}
                 message={'content':content,'tool_calls':[tool_call]}
                 return {'status':'success','text':content,'tool_calls':[tool_call],'message':message}
             if role=='reasoning': return self.success('A concise factual answer.')
@@ -179,8 +180,17 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         action,calls,states,invoke,dispatch,_project=self.invoke_policy_reply(action_json)
         self.assertEqual(action,'One operation proposal was validated and prepared. It was not authorized or executed.')
         self.assertEqual([row[1] for row in calls],['routing','tool_execution'])
-        self.assertEqual(calls[1][2]['tool_choice'],self.TOOL)
-        self.assertEqual(calls[1][2]['tool_definitions'],[self.definition])
+        preparation=calls[1][2]
+        self.assertEqual(preparation['tool_choice'],'policy_prepare_routed_action')
+        self.assertEqual(len(preparation['tool_definitions']),1)
+        wrapper=preparation['tool_definitions'][0]['function']
+        self.assertEqual(wrapper['name'],preparation['tool_choice'])
+        self.assertEqual(set(wrapper['parameters']['properties']),{'arguments','bindings'})
+        self.assertEqual(wrapper['parameters']['required'],['arguments','bindings'])
+        self.assertFalse(wrapper['parameters']['additionalProperties'])
+        self.assertEqual(wrapper['parameters']['properties']['arguments'],
+                         self.definition['function']['parameters'])
+        self.assertNotEqual(preparation['tool_definitions'],[self.definition])
         self.assertEqual(states[0].snapshot()['operation_ledger']['records'],[])
         self.assertEqual(states[0].snapshot()['remaining']['mcp_calls'],0)
         self.assertEqual(states[0].snapshot()['remaining']['discovery_requests'],0)
