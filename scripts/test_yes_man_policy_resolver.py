@@ -99,6 +99,20 @@ class PolicyResolverTests(unittest.TestCase):
         self.assertEqual(resolved['connection']['structured_output'],'json_object')
         self.assertEqual(resolved['id'],self.second)
 
+    def test_json_schema_capability_survives_verified_metadata_and_rejects_stale_snapshot(self):
+        before=identities.catalog()
+        editable=yes_man.select_profile('Two')
+        yes_man.save_profile('Two',dict(editable,structured_output='json_schema'),overwrite=True,
+                             expected=yes_man.profile_snapshot()[1])
+        current=identities.catalog()
+        metadata=next(row for row in current['connections'] if row['id']==self.second)
+        self.assertEqual(metadata['structured_output'],'json_schema')
+        with self.assertRaisesRegex(ValueError,'changed; reload'):
+            resolver.resolve_role(self.policy,'reasoning',expected_revision=before['revision'])
+        resolved=resolver.resolve_role(self.policy,'reasoning',expected_revision=current['revision'])
+        self.assertEqual(resolved['connection']['structured_output'],'json_schema')
+        self.assertEqual(resolved['id'],self.second)
+
     def test_invalid_explicit_assignments_never_use_default_or_standard(self):
         unknown = 'llm_'+'0'*32
         for role in ('reasoning', 'routing'):

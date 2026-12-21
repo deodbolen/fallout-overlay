@@ -363,13 +363,24 @@ class PolicyLiveRoutingTests(unittest.TestCase):
         self.assertEqual(states[0].snapshot()['remaining']['model_requests'],13)
         self.assertEqual(invoke.call_count,3)
         dispatch.assert_not_called()
-
         default_only,calls,states,invoke,dispatch,_project=self.invoke_policy_reply(
             '{"outcome":"conversation"}',default_capability='json_object')
         self.assertEqual(default_only,'A concise factual answer.')
         self.assertNotIn('structured_output',calls[0][2])
         self.assertEqual(invoke.call_count,3)
         dispatch.assert_not_called()
+
+    def test_saved_json_schema_capability_does_not_activate_routing_inference(self):
+        result,calls,states,invoke,dispatch,_project=self.invoke_policy_reply(
+            '{"outcome":"conversation"}',routing_capability='json_schema')
+        self.assertEqual(result,'A concise factual answer.')
+        self.assertEqual([row[1] for row in calls],['routing','reasoning','personality'])
+        self.assertNotIn('structured_output',calls[0][2])
+        self.assertNotIn('structured_output_schema',calls[0][2])
+        self.assertEqual(invoke.call_count,3)
+        self.assertEqual(states[0].snapshot()['remaining']['model_requests'],13)
+        dispatch.assert_not_called()
+        self.last_approval.assert_not_called()
 
     def test_routing_capability_metadata_rejections_happen_before_model_inference(self):
         import yes_man_llm_controller as controller
