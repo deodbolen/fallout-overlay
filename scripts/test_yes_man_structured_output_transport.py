@@ -173,6 +173,20 @@ class StructuredOutputTransportTests(unittest.TestCase):
                     self.assertEqual(result['status'],'error')
             transport.assert_not_called()
 
+    def test_json_schema_missing_payload_or_routing_context_has_fixed_diagnostic(self):
+        with patch.object(yes_man,'open_llm') as transport:
+            missing=invocation.invoke_role_model(self.RESOLVED,
+                {'messages':self.MESSAGES,'structured_output':'json_schema'},RequestContext('policy'))
+            self.assertEqual(missing['status'],'error')
+            self.assertEqual(missing['reason'],'structured_output_invalid')
+            nonrouting={**self.RESOLVED,'role':'default',
+                        'connection':dict(self.CONNECTION,structured_output='json_schema')}
+            wrong_role=invocation.invoke_role_model(nonrouting,{'messages':self.MESSAGES,
+                'structured_output':'json_schema','json_schema':self.ROUTING_SCHEMA},RequestContext('policy'))
+            self.assertEqual(wrong_role['status'],'error')
+            self.assertEqual(wrong_role['reason'],'structured_output_invalid')
+            transport.assert_not_called()
+
     def test_schema_mode_requires_routing_and_trusted_connection_capability(self):
         request={'messages':self.MESSAGES,'structured_output':'json_schema',
                  'json_schema':self.ROUTING_SCHEMA}
@@ -310,7 +324,7 @@ class StructuredOutputTransportTests(unittest.TestCase):
 
     def test_invalid_option_values_are_rejected_before_transport(self):
         with patch.object(yes_man,'_completion') as completion:
-            for invalid in ('json_schema','JSON_OBJECT',True,None,{},['json_object']):
+            for invalid in ('JSON_OBJECT',True,None,{},['json_object']):
                 with self.subTest(invalid=invalid):
                     result=invocation.invoke_role_model(self.RESOLVED,
                         {'messages':self.MESSAGES,'structured_output':invalid},RequestContext('policy'))
