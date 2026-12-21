@@ -28,7 +28,7 @@ def read_key(screen,delay=-1):
     try:
         try: following=screen.get_wch()
         except curses.error: return key  # A standalone Escape still cancels.
-        if following=='\r': return 'shift_enter'
+        if following in ('\r','\n'): return 'shift_enter'
         # Some terminals encode Alt+arrow as Escape followed by an arrow's
         # ordinary Escape sequence. Drain it as one unassigned combination.
         alt_prefix=following=='\x1b'
