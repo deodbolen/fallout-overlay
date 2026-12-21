@@ -13,8 +13,10 @@ class NamedToolChoiceError(ValueError):
 class StructuredOutputError(ValueError):
     """Fixed structured-output compatibility category; no provider text retained."""
     def __init__(self, reason):
-        self.reason=reason if reason in {'structured_output_unsupported'} else 'structured_output_unsupported'
-        super().__init__('Structured JSON output is unsupported for this connection. No retry was attempted.')
+        allowed={'structured_output_unsupported','structured_output_invalid',
+                 'structured_output_request_too_large','structured_output_provider_rejected'}
+        self.reason=reason if reason in allowed else 'structured_output_invalid'
+        super().__init__('Structured JSON output is invalid, unsupported, or rejected. No retry was attempted.')
 
 
 class ModelToolResponseError(ValueError):
@@ -24,7 +26,7 @@ class ModelToolResponseError(ValueError):
                  'malformed_native_tool_call_envelope','provider_response_incomplete',
                  'provider_response_error'}
         self.reason=reason if reason in allowed else 'provider_response_error'
-        super().__init__('Provider native function-call response was rejected or invalid. No retry was attempted.')
+        super().__init__('Provider response was rejected, incomplete, or invalid. No retry was attempted.')
 
 
 class ToolRegistry:

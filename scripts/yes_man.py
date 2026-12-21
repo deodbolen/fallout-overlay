@@ -9,7 +9,8 @@ from urllib.error import HTTPError, URLError
 from ssh_manager import config_dir, atomic_json
 from yes_man_request import RequestContext
 from yes_man_prompt_debugger import open_llm, trace_reply, interaction
-from yes_man_tools import ToolRegistry, NamedToolChoiceError, ModelToolResponseError
+from yes_man_tools import (ToolRegistry, NamedToolChoiceError, ModelToolResponseError,
+                           StructuredOutputError)
 from yes_man_mcp_runtime import MCP_TOOL_ALIAS_PATTERN, LEGACY_MCP_TOOL_ALIAS_PATTERN
 import yes_man_tool_settings
 import yes_man_profile_store as profile_store
@@ -782,17 +783,26 @@ def compose_tool_definitions(tool_definitions, mcp_snapshot=None):
 
 
 def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,
-                        tool_choice=None,structured_output=None):
+                        tool_choice=None,structured_output=None,json_schema=None,
+                        routing_completion_token_ceiling=None):
     """Build the production request without I/O; also used by opt-in probes."""
     config=validate(config)
     target=endpoint(config)
     ollama=config['protocol']=='Ollama'
     responses=config['api_protocol']=='responses'
     if structured_output is not None and (
-            type(structured_output) is not str or structured_output!='json_object'):
-        raise ValueError('Invalid structured-output option.')
+            type(structured_output) is not str or structured_output not in ('json_object','json_schema')):
+        raise StructuredOutputError('structured_output_invalid')
+    if structured_output=='json_schema':
+        try:
+            if type(json_schema) is not dict or type(routing_completion_token_ceiling) is not int or routing_completion_token_ceiling<1:
+                raise ValueError
+            json.dumps(json_schema,ensure_ascii=True,separators=(',',':'),allow_nan=False)
+        except Exception:
+            raise StructuredOutputError('structured_output_invalid') from None
+    elif json_schema is not None or routing_completion_token_ceiling is not None:
+        raise StructuredOutputError('structured_output_invalid')
     if structured_output is not None and ollama:
-        from yes_man_tools import StructuredOutputError
         raise StructuredOutputError('structured_output_unsupported')
     outbound_messages=messages
     if not ollama:
@@ -857,22 +867,37 @@ def _completion_request(config,messages,tools=False,tool_definitions=None,*,mcp_
     if responses:
         from yes_man_responses import request_payload
         payload=request_payload(config,outbound_messages,payload.get('tools',[]),
-                                structured_output=structured_output)
+                                structured_output=structured_output,json_schema=json_schema,
+                                routing_completion_token_ceiling=routing_completion_token_ceiling)
     elif structured_output=='json_object':
         payload['response_format']={'type':'json_object'}
+    elif structured_output=='json_schema':
+        payload['response_format']={'type':'json_schema','json_schema':{
+            'name':'routing_proposal','strict':True,'schema':deepcopy(json_schema)}}
+    if structured_output=='json_schema':
+        payload['max_output_tokens' if responses else 'max_completion_tokens']=routing_completion_token_ceiling
     if tool_choice is not None:
         # Native API envelopes differ; definitions and choice use the same
         # exact advertised identity in either OpenAI-compatible API format.
         payload['tool_choice']=({'type':'function','name':tool_choice} if responses else
                                 {'type':'function','function':{'name':tool_choice}})
+    if structured_output=='json_schema':
+        try:
+            encoded=json.dumps(payload,ensure_ascii=True,allow_nan=False).encode('utf-8')
+        except Exception:
+            raise StructuredOutputError('structured_output_invalid') from None
+        if len(encoded)>64*1024:
+            raise StructuredOutputError('structured_output_request_too_large')
     return config,target,payload
 
 
 def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot=None,
-                tool_choice=None,structured_output=None):
+                tool_choice=None,structured_output=None,json_schema=None,
+                routing_completion_token_ceiling=None):
     config,target,payload=_completion_request(config,messages,tools,tool_definitions,
                                              mcp_snapshot=mcp_snapshot,tool_choice=tool_choice,
-                                             structured_output=structured_output)
+                                             structured_output=structured_output,json_schema=json_schema,
+                                             routing_completion_token_ceiling=routing_completion_token_ceiling)
     ollama=config['protocol']=='Ollama'
     responses=config['api_protocol']=='responses'
     headers={'Content-Type':'application/json','Accept':'application/json'}
@@ -887,6 +912,8 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
             raw=response.read(4*1024*1024+1)
         if len(raw)>4*1024*1024: raise ValueError('Server reply is too large.')
         data=json.loads(raw)
+        if structured_output=='json_schema' and isinstance(data,dict) and data.get('error'):
+            raise StructuredOutputError('structured_output_provider_rejected')
         if tool_choice is not None:
             # Only structured rejection signals are classified. Never inspect
             # assistant prose for instructions or turn it into native calls.
@@ -899,6 +926,9 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
             if provider_error: raise ModelToolResponseError('provider_response_error')
         if responses:
             from yes_man_responses import response_message
+            if (structured_output=='json_schema' and isinstance(data,dict) and
+                    data.get('status','completed')!='completed'):
+                raise ModelToolResponseError('provider_response_incomplete')
             if tool_choice is not None:
                 if not isinstance(data,dict) or data.get('status','completed')!='completed':
                     raise ModelToolResponseError('provider_response_incomplete')
@@ -911,6 +941,17 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
                             raise ModelToolResponseError('gateway_or_provider_request_rejected')
             else: message=response_message(data)
         else:
+            if structured_output=='json_schema':
+                choices=data.get('choices') if isinstance(data,dict) else None
+                if not isinstance(choices,list) or len(choices)!=1 or not isinstance(choices[0],dict):
+                    raise ModelToolResponseError('provider_response_incomplete')
+                finish_reason=choices[0].get('finish_reason')
+                if finish_reason=='length':
+                    raise ModelToolResponseError('provider_response_incomplete')
+                if finish_reason=='content_filter':
+                    raise ModelToolResponseError('gateway_or_provider_request_rejected')
+                if finish_reason!='stop':
+                    raise ModelToolResponseError('provider_response_incomplete')
             if tool_choice is not None and not ollama:
                 choices=data.get('choices') if isinstance(data,dict) else None
                 if not isinstance(choices,list) or len(choices)!=1 or not isinstance(choices[0],dict):
@@ -928,6 +969,9 @@ def _completion(config,messages,tools=False,tool_definitions=None,*,mcp_snapshot
         if not isinstance(message,dict): raise ValueError('Invalid server reply.')
         return message
     except HTTPError as error:
+        if structured_output=='json_schema':
+            error.close()
+            raise StructuredOutputError('structured_output_provider_rejected') from None
         if tool_choice is not None and error.code in (400,401,403,404,405,415,422,501):
             # This identifies rejection of the named-choice request, not proof
             # that tool_choice alone caused it. Never echo a reflected body.

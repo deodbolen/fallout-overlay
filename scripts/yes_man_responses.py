@@ -73,11 +73,18 @@ def validate_history_output(output, calls):
     json.dumps(output, allow_nan=False)
 
 
-def request_payload(config, messages, definitions, *, structured_output=None):
+def request_payload(config, messages, definitions, *, structured_output=None,json_schema=None,
+                    routing_completion_token_ceiling=None):
     """Translate independently owned internal chat history to Responses input."""
     try:
         if structured_output is not None and (
-                type(structured_output) is not str or structured_output!='json_object'):
+                type(structured_output) is not str or structured_output not in ('json_object','json_schema')):
+            raise ValueError
+        if structured_output=='json_schema':
+            if type(json_schema) is not dict or type(routing_completion_token_ceiling) is not int or routing_completion_token_ceiling<1:
+                raise ValueError
+            json.dumps(json_schema,ensure_ascii=True,separators=(',',':'),allow_nan=False)
+        elif json_schema is not None or routing_completion_token_ceiling is not None:
             raise ValueError
         if not isinstance(messages, list) or not isinstance(definitions, list):
             raise ValueError
@@ -139,6 +146,10 @@ def request_payload(config, messages, definitions, *, structured_output=None):
             payload['tools'] = tools
         if structured_output=='json_object':
             payload['text']={'format':{'type':'json_object'}}
+        elif structured_output=='json_schema':
+            payload['text']={'format':{'type':'json_schema','name':'routing_proposal',
+                                       'strict':True,'schema':deepcopy(json_schema)}}
+            payload['max_output_tokens']=routing_completion_token_ceiling
         json.dumps(payload, allow_nan=False)
         return payload
     except Exception:

@@ -15,7 +15,7 @@ def invoke_policy_role(selected_policy, role, request, context):
     revision from resolve_selected_roles(). Additional fields (including roles)
     are ignored; caller-provided connections never determine the destination.
     role is 'default' or an existing schema role. request uses the adapter's
-    {messages, tool_definitions?, tool_choice?, structured_output?} contract.
+    {messages, tool_definitions?, tool_choice?, structured_output?, json_schema?} contract.
     Named choice is allowed only for Tool Execution. structured_output is an
     application-owned enum passed unchanged to the provider adapter; no model
     output can select or modify it. context must be a RequestContext.
@@ -45,6 +45,9 @@ def invoke_policy_role(selected_policy, role, request, context):
             return failure('Unsupported model role.')
         if type(request) is dict and 'tool_choice' in request and role!='tool_execution':
             return failure('Named tool choice is reserved for explicit Tool Execution proposals.')
+        if (type(request) is dict and
+                ('json_schema' in request or request.get('structured_output')=='json_schema') and role!='routing'):
+            return failure('JSON Schema output is reserved for the Policy Routing role.')
         fields=('policy_id','policy_revision','selection_revision','revision')
         if type(selected_policy) is not dict or any(key not in selected_policy for key in fields):
             return failure('A selected policy snapshot is required.')
@@ -71,8 +74,15 @@ def invoke_policy_role(selected_policy, role, request, context):
                 raise ValueError
             supplied=request_snapshot.get('structured_output') if type(request_snapshot) is dict else None
             if (capability=='json_object' and supplied!='json_object') or (
-                    capability in (None,'json_schema') and type(request_snapshot) is dict and
+                    capability is None and type(request_snapshot) is dict and
                     'structured_output' in request_snapshot):
+                raise ValueError
+            if capability=='json_schema':
+                has_schema=type(request_snapshot) is dict and 'json_schema' in request_snapshot
+                if (supplied not in (None,'json_schema') or
+                        (supplied=='json_schema') != has_schema):
+                    raise ValueError
+            elif type(request_snapshot) is dict and 'json_schema' in request_snapshot:
                 raise ValueError
         context.raise_if_cancelled()
         outcome=invoke_role_model(resolved['roles'][role],request_snapshot,context)
