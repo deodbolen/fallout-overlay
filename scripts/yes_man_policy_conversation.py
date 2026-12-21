@@ -67,7 +67,11 @@ def _routing_request(history, capability_projection, ui_discovery_status, struct
     request={'messages':messages+context+[{'role':'user','content':catalog_text},current],
              'tool_definitions':[]}
     if structured_output is not None:
-        if type(structured_output) is not str or structured_output!='json_object': raise ValueError
+        if type(structured_output) is not str or structured_output not in ('json_object','json_schema'):
+            raise ValueError
+    # json_schema is a saved connection capability only at this stage. Do not
+    # activate it until the provider transport and application schema are wired.
+    if structured_output=='json_object':
         request['structured_output']=structured_output
     if any(len(message['content'])>16384 for message in request['messages']) or len(
             json.dumps(request,ensure_ascii=True,allow_nan=False))>32768:
@@ -219,7 +223,8 @@ def orchestrate_read_only_policy(conversation, selected_policy, context, *, path
             routing=current['roles']['routing']['connection']
             routing_structured_output=routing.get('structured_output')
             if (routing_structured_output is not None and
-                    (type(routing_structured_output) is not str or routing_structured_output!='json_object')):
+                    (type(routing_structured_output) is not str or
+                     routing_structured_output not in ('json_object','json_schema'))):
                 raise ValueError
             if routing.get('protocol')=='Ollama' and routing_structured_output is not None:
                 raise ValueError

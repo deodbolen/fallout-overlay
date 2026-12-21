@@ -21,7 +21,7 @@ SYSTEM=Path(__file__).with_name('yes_man_prompt.txt').read_text(encoding='utf-8'
 
 
 def _validate_structured_output(value):
-    if value is not None and (type(value) is not str or value!='json_object'):
+    if value is not None and (type(value) is not str or value not in ('json_object','json_schema')):
         raise ValueError('Choose a supported structured-output capability.')
     return value
 
@@ -60,7 +60,7 @@ def validate(config):
     if config['protocol'] not in ('OpenAI compatible','Ollama'): raise ValueError('Choose a supported server type.')
     if config['api_protocol'] not in ('chat_completions','responses'): raise ValueError('Choose a supported API protocol.')
     if config['protocol']=='Ollama' and structured_output is not None:
-        raise ValueError('JSON object mode is unavailable for native Ollama connections.')
+        raise ValueError('Structured output modes are unavailable for native Ollama connections.')
     if not config['model']: raise ValueError('Enter a model name installed on your server.')
     return config
 

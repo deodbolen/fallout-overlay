@@ -280,9 +280,10 @@ def _verified_record(document, current, identifier):
     if record.get(profile_store.BINDING_FIELD) != {'identity_id': identifier, 'nonce': row['nonce']}:
         raise ValueError('LLM binding is unavailable.')
     structured_output=record.get('structured_output')
-    if structured_output is not None and (type(structured_output) is not str or structured_output!='json_object'):
+    if structured_output is not None and (
+            type(structured_output) is not str or structured_output not in ('json_object','json_schema')):
         raise ValueError('LLM binding is unavailable.')
-    if structured_output=='json_object' and record.get('protocol')=='Ollama':
+    if structured_output is not None and record.get('protocol')=='Ollama':
         raise ValueError('LLM binding is unavailable.')
     return {'id': identifier, 'record_id': row['record_id'], 'display_name': _name(name),
             'structured_output':structured_output}, record
@@ -341,7 +342,8 @@ def _connection(record):
         config = {key: record[key] for key in required}
         config['api_protocol'] = protocol
         structured_output=record.get('structured_output')
-        if structured_output is not None and (type(structured_output) is not str or structured_output!='json_object'):
+        if structured_output is not None and (
+                type(structured_output) is not str or structured_output not in ('json_object','json_schema')):
             raise ValueError
         config['structured_output']=structured_output
         for value in config.values():

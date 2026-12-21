@@ -315,7 +315,9 @@ def configure(nav):
     while True:
         entries=[('select','Select profile'),('server_type','Server type: '+config['protocol']),
                  ('api_protocol','API Protocol: '+{'chat_completions':'Chat Completions','responses':'Responses API'}.get(config['api_protocol'],'(invalid)')),
-                 ('structured_output','Structured output: '+('JSON object mode' if config['structured_output']=='json_object' else 'Unconfigured')),
+                 ('structured_output','Structured output: '+{
+                     None:'Unconfigured','json_object':'JSON object mode',
+                     'json_schema':'JSON Schema mode'}.get(config['structured_output'],'(invalid)')),
                  ('url','Server address: '+config['url']),('model','Model: '+(config['model'] or '(required)')),
                  ('api_key','API key: '+('Saved' if config['api_key'] else 'None')),
                  ('tls','Verify TLS certificate: '+('On' if config['verify_tls'] else 'Off')),
@@ -367,13 +369,14 @@ def configure(nav):
                               detail='Responses API uses /v1/responses with the OpenAI compatible server type.')
             if selected in (0,1): config['api_protocol']=('chat_completions','responses')[selected]
         elif action=='structured_output':
-            selected=nav.menu('STRUCTURED OUTPUT CAPABILITY',['Unconfigured','JSON object mode','Cancel'],
-                              detail='This records an explicitly configured capability; it does not enable structured output in Routing.')
+            selected=nav.menu('STRUCTURED OUTPUT CAPABILITY',
+                              ['Unconfigured','JSON object mode','JSON Schema mode','Cancel'],
+                              detail='This records an explicitly configured capability; JSON Schema mode is not yet used for Routing.')
             if selected==0: config['structured_output']=None
-            elif selected==1:
+            elif selected in (1,2):
                 if config['protocol']=='Ollama':
-                    nav.message='JSON object mode is unavailable for native Ollama connections.'
-                else: config['structured_output']='json_object'
+                    nav.message='Structured output modes are unavailable for native Ollama connections.'
+                else: config['structured_output']=('json_object','json_schema')[selected-1]
 
 
 def select_profile(nav):
