@@ -136,8 +136,8 @@ def prepare_routed_action(handoff, conversation, selected_policy, context, disco
                 '{"source":"user_json","argument_pointer":"/...",'
                 '"source_pointer":"/..."}. Span offsets are zero-based Python character offsets '
                 'and end is exclusive. Bindings are evidence claims only. The application validates '
-                'them. Do not include arguments, explanations or other fields in that JSON object.'),
-             'role':'user','content':json.dumps(task,ensure_ascii=True,separators=(',',':'))}],
+                'them. Do not include arguments, explanations or other fields in that JSON object.')},
+            {'role':'user','content':json.dumps(task,ensure_ascii=True,separators=(',',':'))}],
             'tool_definitions':deepcopy(selection['definitions']),'tool_choice':canonical}
         result=_invoke_policy_model(policy,'tool_execution',request,context)
         context.raise_if_cancelled()
