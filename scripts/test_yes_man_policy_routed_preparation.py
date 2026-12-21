@@ -66,19 +66,19 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         return PolicyRequestState(self.policy['policy_id'],self.context,
             model_requests=models,discovery_requests=0,mcp_calls=0)
 
-    def native_result(self,arguments=None,*,binding_text=None,calls=None,message_calls=None):
+    def native_result(self,arguments=None,*,bindings=None,content='',message_calls=None):
         if arguments is None: arguments={'name':'Policy Test'}
-        if binding_text is None:
+        if bindings is None:
             start=self.history[-1]['content'].index('Policy Test')
-            binding_text=json.dumps({'bindings':[{'source':'user_span',
-                'argument_pointer':'/name','start':start,'end':start+len('Policy Test')}]},
-                separators=(',',':'))
-        if calls is None:
-            calls=[{'type':'function','function':{'name':self.tool,
-                'arguments':json.dumps(arguments,separators=(',',':'))}}]
+            bindings=[{'source':'user_span','argument_pointer':'/name',
+                       'start':start,'end':start+len('Policy Test')}]
+        envelope={'arguments':arguments,'bindings':bindings}
+        calls=[{'type':'function','id':'call_prepare','function':{
+            'name':'policy_prepare_routed_action',
+            'arguments':json.dumps(envelope,separators=(',',':'))}}]
         if message_calls is None: message_calls=calls
-        message={'content':binding_text,'tool_calls':message_calls}
-        return {'status':'success','text':binding_text,'tool_calls':calls,'message':message}
+        message={'role':'assistant','content':content,'tool_calls':message_calls}
+        return {'status':'success','text':content or '','tool_calls':calls,'message':message}
 
     def prepare(self, *, proposal=None, execution_result=None, models=MODEL_REQUEST_BUDGET,
                 registry_results=None, selection_results=None, projection_results=None, context=None):
@@ -154,8 +154,20 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         user_task=json.loads(request['messages'][1]['content'])
         self.assertEqual(user_task,{'request':self.history[-1]['content'],
                                     'operation_task':'Create a profile using the supplied name.'})
-        self.assertEqual(request['tool_choice'],self.tool)
-        self.assertEqual(request['tool_definitions'],[self.definition])
+        self.assertEqual(request['tool_choice'],'policy_prepare_routed_action')
+        self.assertEqual(len(request['tool_definitions']),1)
+        wrapper=request['tool_definitions'][0]
+        self.assertEqual(wrapper['type'],'function')
+        self.assertEqual(wrapper['function']['name'],request['tool_choice'])
+        parameters=wrapper['function']['parameters']
+        self.assertEqual(set(parameters['properties']),{'arguments','bindings'})
+        self.assertEqual(set(parameters['required']),{'arguments','bindings'})
+        self.assertFalse(parameters['additionalProperties'])
+        self.assertEqual(parameters['properties']['arguments'],self.schema)
+        self.assertIsNot(parameters['properties']['arguments'],self.definition['function']['parameters'])
+        self.assertEqual(parameters['properties']['bindings']['maxItems'],64)
+        self.assertNotIn(request['tool_choice'],self.mapping)
+        self.assertNotIn(self.SERVER_ID,json.dumps(request))
         self.assertEqual(build.call_count,2)
         self.assertEqual(select.call_count,2)
         self.assertEqual(resolver.call_count,2)
@@ -163,7 +175,7 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         self.approval_mock.assert_not_called()
 
     def test_missing_value_provenance_returns_clarification_and_consumes_credit(self):
-        missing=self.native_result({'name':'Policy Test'},binding_text='')
+        missing=self.native_result({'name':'Policy Test'},bindings=[])
         result,state,invocation,*_rest=self.prepare(models=4,execution_result=missing)
         self.assertEqual(result['status'],'clarification_needed')
         self.assertEqual(result['reason'],'argument_values_unproven')
@@ -176,7 +188,7 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         self.approval_mock.assert_not_called()
 
     def test_missing_required_argument_returns_clarification(self):
-        missing_required=self.native_result({},binding_text='')
+        missing_required=self.native_result({},bindings=[])
         result,state,invocation,*_rest=self.prepare(models=4,execution_result=missing_required)
         # This is the public contract of validate_argument_provenance. The
         # routed preparer must allow that validator to classify missing fields.
@@ -188,8 +200,8 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         self.approval_mock.assert_not_called()
 
     def test_fabricated_argument_or_source_binding_fails_without_retry(self):
-        fabricated=self.native_result({'name':'Invented Name'},binding_text=json.dumps({'bindings':[{
-            'source':'user_span','argument_pointer':'/name','start':0,'end':8}]}))
+        fabricated=self.native_result({'name':'Invented Name'},bindings=[{
+            'source':'user_span','argument_pointer':'/name','start':0,'end':8}])
         result,state,invocation,*_rest=self.prepare(models=4,execution_result=fabricated)
         self.assertEqual(result['status'],'error')
         self.assertEqual(result['reason'],'routed_argument_preparation_failed')
@@ -200,8 +212,8 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         self.approval_mock.assert_not_called()
 
     def test_fabricated_source_span_is_rejected_even_when_argument_is_schema_valid(self):
-        fabricated_span=self.native_result({'name':'Policy Test'},binding_text=json.dumps({'bindings':[{
-            'source':'user_span','argument_pointer':'/name','start':0,'end':999}]}))
+        fabricated_span=self.native_result({'name':'Policy Test'},bindings=[{
+            'source':'user_span','argument_pointer':'/name','start':0,'end':999}])
         result,state,invocation,*_rest=self.prepare(execution_result=fabricated_span)
         self.assertEqual(result['status'],'error')
         self.assertEqual(state.snapshot()['status'],'failed')
@@ -237,6 +249,132 @@ class PolicyRoutedPreparationTests(unittest.TestCase):
         self.assertEqual(result['status'],'error')
         self.assertEqual(invocation.call_count,1)
         self.dispatch_mock.assert_not_called()
+
+    def test_responses_native_call_only_uses_offsets_in_original_request(self):
+        from yes_man_responses import response_message
+        self.history[-1]['content']='I would like a new DailyRoll profile named Validation.'
+        start=self.history[-1]['content'].index('Validation')
+        envelope={'arguments':{'name':'Validation'},'bindings':[{
+            'source':'user_span','argument_pointer':'/name','start':start,'end':start+len('Validation')}]}
+        message=response_message({'status':'completed','output':[{
+            'type':'function_call','call_id':'call_prepare','status':'completed',
+            'name':'policy_prepare_routed_action','arguments':json.dumps(envelope)}]})
+        response={'status':'success','text':message['content'],
+                  'tool_calls':message['tool_calls'],'message':message}
+        with patch('yes_man.identify_mcp_tool_calls') as identify:
+            result,state,invocation,*_rest=self.prepare(execution_result=response)
+        self.assertEqual(result['status'],'prepared')
+        self.assertEqual(result['arguments'],{'name':'Validation'})
+        self.assertEqual(result['canonical_name'],self.tool)
+        self.assertFalse(result['execution_authorized'])
+        self.assertEqual(state.snapshot()['operation_ledger']['records'],[])
+        invocation.assert_called_once()
+        identify.assert_not_called()
+        self.approval_mock.assert_not_called()
+        self.dispatch_mock.assert_not_called()
+
+    def test_json_pointer_with_null_content_and_decoded_arguments(self):
+        self.history[-1]['content']='{"profile":{"label":"Blue"}}'
+        response=self.native_result({'name':'Blue'},bindings=[{
+            'source':'user_json','argument_pointer':'/name','source_pointer':'/profile/label'}],
+            content=None)
+        function=response['tool_calls'][0]['function']
+        function['arguments']=json.loads(function['arguments'])
+        result,state,invocation,*_rest=self.prepare(execution_result=response)
+        self.assertEqual(result['status'],'prepared')
+        self.assertEqual(result['arguments'],{'name':'Blue'})
+        self.assertEqual(result['provenance_proof']['bindings'][0]['source'],'user_json')
+        invocation.assert_called_once()
+        self.dispatch_mock.assert_not_called()
+
+    def test_envelope_rejects_duplicates_malformed_values_and_identity_claims(self):
+        for raw in ('{','[]','{}','{"arguments":{}}','{"bindings":[]}',
+                    '{"arguments":{},"bindings":[],"bindings":[]}',
+                    '{"arguments":{"name":"x","name":"y"},"bindings":[]}',
+                    '{"arguments":{"name":NaN},"bindings":[]}',
+                    '{"arguments":{"name":1e9999},"bindings":[]}',
+                    {'arguments':[],'bindings':[]},{'arguments':{},'bindings':{}},
+                    {'arguments':{},'bindings':[],'canonical_name':self.tool},
+                    {'arguments':{},'bindings':[],'approval':True},
+                    {'arguments':{},'bindings':[],'server_id':'other'},
+                    {'arguments':{'name':'Policy Test'},'bindings':[{
+                        'source':'user_span','argument_pointer':'/name',
+                        'start':0,'end':1,'source_pointer':'/name'}]},
+                    {'arguments':{},'bindings':[{'source':'other'}]},
+                    {'arguments':{},'bindings':[{}]*65},
+                    {'arguments':{},'bindings':[{'source':'user_json',
+                        'argument_pointer':'/name','source_pointer':'/'+('a'*400)}]*40}):
+            with self.subTest(raw=str(raw)[:90]):
+                response=self.native_result()
+                response['tool_calls'][0]['function']['arguments']=raw
+                result,state,invocation,*_rest=self.prepare(execution_result=response)
+                self.assertEqual(result['status'],'error')
+                self.assertEqual(result['reason'],'routed_argument_preparation_failed')
+                self.assertEqual(state.snapshot()['remaining']['model_requests'],MODEL_REQUEST_BUDGET-2)
+                invocation.assert_called_once()
+        self.approval_mock.assert_not_called()
+        self.dispatch_mock.assert_not_called()
+
+    def test_no_secondary_channel_or_direct_mcp_call(self):
+        old=self.native_result(content='{"bindings":[]}')
+        old['tool_calls'][0]['function']={'name':self.tool,'arguments':'{"name":"Policy Test"}'}
+        direct=self.native_result()
+        direct['tool_calls'][0]['function']['name']=self.tool
+        for response in (old,direct,self.native_result(content='{"bindings":[]}')):
+            result,state,invocation,*_rest=self.prepare(execution_result=response)
+            self.assertEqual(result['status'],'error')
+            invocation.assert_called_once()
+        self.approval_mock.assert_not_called()
+        self.dispatch_mock.assert_not_called()
+
+    def test_original_schema_still_rejects_proven_but_disallowed_fields(self):
+        self.history[-1]['content']='{"name":"Blue","additional":true}'
+        response=self.native_result({'name':'Blue','additional':True},bindings=[
+            {'source':'user_json','source_pointer':path,'argument_pointer':path}
+            for path in ('/name','/additional')])
+        result,state,invocation,*_rest=self.prepare(execution_result=response)
+        self.assertEqual(result['status'],'error')
+        invocation.assert_called_once()
+        self.dispatch_mock.assert_not_called()
+
+    def test_unsupported_schema_rejected_before_tool_inference(self):
+        self.definition['function']['parameters']['properties']['name']['pattern']='.+'
+        result,state,invocation,*_rest=self.prepare()
+        self.assertEqual(result['status'],'error')
+        self.assertEqual(state.snapshot()['remaining']['model_requests'],MODEL_REQUEST_BUDGET-1)
+        invocation.assert_not_called()
+        self.dispatch_mock.assert_not_called()
+
+    def test_same_tool_name_on_second_server_does_not_change_selected_identity(self):
+        other=model_tool_definitions([{'server_id':'second-server','name':self.TOOL_NAME,
+            'description':'Another schema.','inputSchema':{'type':'object','properties':{
+                'quantity':{'type':'integer'}},'required':['quantity']},
+            'permission':{'tool_name':self.TOOL_NAME,'enabled':True,'approval':'always_ask'}}])[0]
+        other_name=other['definition']['function']['name']
+        self.assertNotEqual(other_name,self.tool)
+        self.registry['tool_mapping']=build_tool_mapping([self.record,other])
+        self.registry['tools'].append({'canonical_name':other_name,'server_id':'second-server',
+            'tool_name':self.TOOL_NAME,'description':'Another schema.',
+            'inputSchema':other['definition']['function']['parameters']})
+        self.projection['tools'].append(dict(self.projection['tools'][0],
+            canonical_name=other_name,description='Another schema.',
+            parameters=[{'name':'quantity','type':'integer','required':True}]))
+        result,state,invocation,build,select,_resolver=self.prepare()
+        self.assertEqual(result['status'],'prepared')
+        self.assertEqual(result['canonical_name'],self.tool)
+        self.assertEqual(result['definition_sha256'],self._definition_digest())
+        self.assertEqual(select.call_args.args[1],[self.tool])
+        request=invocation.call_args.args[2]
+        self.assertNotIn(other_name,json.dumps(request))
+        properties=request['tool_definitions'][0]['function']['parameters']['properties']
+        self.assertEqual(properties['arguments'],self.schema)
+        swapped={'definitions':[self.definition],'tool_mapping':{
+            self.tool:build_tool_mapping([other])[other_name]}}
+        rejected,_,invoke,*_rest=self.prepare(selection_results=[swapped,swapped])
+        self.assertEqual(rejected['status'],'error')
+        invoke.assert_not_called()
+        self.dispatch_mock.assert_not_called()
+        self.approval_mock.assert_not_called()
 
     def test_stale_definition_and_wrong_canonical_selection_fail_closed(self):
         changed=dict(self.registry,configuration_token='c'*64)
