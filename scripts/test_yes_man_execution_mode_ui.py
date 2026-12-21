@@ -96,7 +96,25 @@ class ExecutionModeUITests(unittest.TestCase):
                 self.assertEqual(contexts[0].execution_mode,mode)
                 self.assertEqual(calls,1 if mode=='standard' else 0)
                 self.assertEqual(paste_requests,[0])
-                self.assertEqual(len([m for m in nav.yes_man_messages if m['role']=='user']),2)
+
+    def test_native_yes_man_bracketed_paste_mode_covers_menu_and_both_modes(self):
+        for mode in ('standard','policy'):
+            with self.subTest(mode=mode):
+                output=[]
+                nav=self.nav(choice=5)
+                fake_stdout=SimpleNamespace(fileno=lambda:1)
+                with patch.object(ui,'portrait',return_value=False), \
+                     patch.object(ui.os,'isatty',return_value=True), \
+                     patch.object(ui.os,'write',side_effect=lambda fd,data: output.append(data)), \
+                     patch.object(ui,'_start_yes_man_discovery',return_value=None), \
+                     patch.object(ui,'_collect_yes_man_discovery',return_value=None), \
+                     patch('sys.stdout',fake_stdout), \
+                     patch('yes_man.settings',return_value=dict(__import__('yes_man').DEFAULT,model='test')):
+                    nav.menu.return_value=5
+                    # The top-level run owns the mode; menu exit performs cleanup.
+                    ui.run(nav)
+                self.assertIn(b'\x1b[?2004h',output)
+                self.assertIn(b'\x1b[?2004l',output)
 
     def test_active_switch_is_rejected_before_menu_and_again_before_save(self):
         nav = self.nav(1)

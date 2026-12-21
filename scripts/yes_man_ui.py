@@ -900,6 +900,10 @@ def _policy_discovery_status(nav):
 
 def run(nav):
     if not hasattr(nav,'yes_man_messages'): nav.yes_man_messages=[]
+    native_tty=not bool(os.environ.get('FALLOUT_EMBEDDED_SOCKET')) and os.isatty(1)
+    if native_tty:
+        try: os.write(1,b'\x1b[?2004h')
+        except OSError: native_tty=False
     discovery=_start_yes_man_discovery(nav)
     try:
         while True:
@@ -921,6 +925,9 @@ def run(nav):
                 return
     finally:
         if discovery is not None: discovery['context'].cancel()
+        if native_tty:
+            try: os.write(1,b'\x1b[?2004l')
+            except OSError: pass
 
 
 def portrait(visible):

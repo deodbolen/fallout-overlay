@@ -45,6 +45,12 @@ class FileSelectionTests(unittest.TestCase):
         self.assertEqual(read_key(screen,100),('paste','first\nsecond\nthird'))
         self.assertEqual(screen.timeout.call_args_list[-1].args,(100,))
 
+    def test_native_terminal_paste_then_physical_enter_are_separate_events(self):
+        screen=Mock()
+        screen.get_wch.side_effect=list('\x1b[200~Apple\nBanana\nOrange\nGrape\x1b[201~\r')
+        self.assertEqual(read_key(screen,100),('paste','Apple\nBanana\nOrange\nGrape'))
+        self.assertEqual(read_key(screen,100),'\r')
+
     def test_copy_group_and_conflict_preflight(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder); dest=root/'dest'; dest.mkdir()

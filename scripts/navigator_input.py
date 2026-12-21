@@ -7,16 +7,18 @@ PASTE_END='\x1b[201~'
 
 def _read_paste(screen):
     """Read an xterm bracketed paste as one string, retaining its newlines."""
-    data=[]
+    data=[]; matched=0
     while True:
         key=screen.get_wch()
-        if isinstance(key,str):
-            data.append(key)
-            if ''.join(data).endswith(PASTE_END):
-                pasted=''.join(data)[:-len(PASTE_END)]
+        char=key if isinstance(key,str) else chr(key) if isinstance(key,int) else ''
+        if not char: continue
+        data.append(char)
+        if char==PASTE_END[matched]:
+            matched+=1
+            if matched==len(PASTE_END):
+                pasted=''.join(data[:-len(PASTE_END)])
                 return pasted.replace('\r\n','\n').replace('\r','\n')
-        elif isinstance(key,int):
-            data.append(chr(key))
+        else: matched=1 if char==PASTE_END[0] else 0
 
 
 def read_key(screen,delay=-1):
